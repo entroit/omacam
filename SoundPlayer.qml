@@ -41,8 +41,11 @@ Item {
 
   // Nothing to play for cameras whose audio track turned out to be empty.
   readonly property bool wanted: url !== "" && known[cameraId] !== false && !parked
+  property bool useDefaultProbe: false
+  readonly property bool fastProbe: !useDefaultProbe && /^rtsps?:\/\//i.test(url)
 
   function restart() {
+    retry.stop()
     player.stop()
     player.source = ""
     if (!wanted) return
@@ -53,7 +56,15 @@ Item {
     if (known[cameraId] === undefined && !check.running) { check.forId = cameraId; check.check(Brands.streamUrl(camera, "main")) }
   }
 
-  onUrlChanged: startDelay.restart()
+  function retryWithDefaultProbe() {
+    useDefaultProbe = true
+    retry.restart()
+  }
+
+  onUrlChanged: {
+    useDefaultProbe = false
+    startDelay.restart()
+  }
   onWantedChanged: startDelay.restart()
   Timer { id: startDelay; interval: 30; onTriggered: root.restart() }
 
@@ -61,9 +72,17 @@ Item {
     id: player
     audioOutput: AudioOutput { muted: root.muted }
     playbackOptions.playbackIntent: PlaybackOptions.PlaybackIntent.LowLatencyStreaming
-    // Reconnect if the stream drops or fails while it should be playing.
-    onMediaStatusChanged: if ((mediaStatus === MediaPlayer.EndOfMedia || mediaStatus === MediaPlayer.InvalidMedia) && root.wanted) retry.restart()
-    onErrorOccurred: if (root.wanted) retry.restart()
+    // The RTSP stream also carries video, which can take seconds for Qt to probe.
+    playbackOptions.probeSize: root.fastProbe ? 8192 : -1
+    onMediaStatusChanged: {
+      if (!root.wanted) return
+      if (mediaStatus === MediaPlayer.InvalidMedia
+          || (mediaStatus === MediaPlayer.LoadedMedia && root.fastProbe && !hasAudio))
+        root.retryWithDefaultProbe()
+      else if (mediaStatus === MediaPlayer.EndOfMedia)
+        retry.restart()
+    }
+    onErrorOccurred: if (root.wanted) root.retryWithDefaultProbe()
   }
 
   Connections {
