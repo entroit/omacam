@@ -72,10 +72,15 @@ function credentials(user, password) {
 function withCredentials(url, user, password) {
   var text = String(url || "").trim()
   if (text === "" || !user) return text
-  var match = text.match(/^([a-z][a-z0-9+.-]*:\/\/)(.*)$/i)
+  var match = text.match(/^([a-z][a-z0-9+.-]*:\/\/)([^\/?#]+)(.*)$/i)
   if (!match) return text
-  if (match[2].split("/")[0].indexOf("@") !== -1) return text
-  return match[1] + credentials(user, password) + match[2]
+  if (match[2].indexOf("@") !== -1) return text
+  return match[1] + credentials(user, password) + match[2] + match[3]
+}
+
+function playbackScheme(url) {
+  var match = /^(rtsp|http)s?:\/\/[^\/?#]+/i.exec(url)
+  return match ? match[1].toLowerCase() : ""
 }
 
 // Stream layout a camera uses: its preset's `variant`-th entry.
@@ -311,7 +316,7 @@ function formHost(value) {
 // and the add/edit form ({ form: true }): there a pasted scheme and path are
 // removed from the address, any host name the player accepts is fine (only
 // whitespace, control characters, shell characters, quotes, backslash and @
-// are refused), a custom URL may use any scheme, and a long name is cut to 64.
+// are refused), custom playback also supports TLS, and a long name is cut to 64.
 // Brand-specific fields are the only ones read: a preset's `url` and a custom
 // camera's `host` are ignored (and dropped).
 // -> { ok, record, error }; record is the cleaned camera, without an id.
@@ -355,6 +360,7 @@ function checkCamera(rec, options) {
     if (url === "") return fail("Enter the stream URL.")
     if (codePoints(url) > 2048) return fail("The stream URL is too long.")
     if (/[\u0000- \u007f-\u009f]/.test(url)) return fail("The stream URL can't contain spaces or control characters.")
+    if (form && !playbackScheme(url)) return fail("Use an RTSP, RTSPS, HTTP, or HTTPS stream URL.")
     if (!form) {
       if (/[^!-~]|\\/.test(url)) return fail("The stream URL has characters that aren't allowed.")
       var m = URL_RE.exec(url)

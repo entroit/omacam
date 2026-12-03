@@ -14,11 +14,11 @@
 # run, and only addresses handed over on stdin are ever contacted.
 #
 # RTSP is relayed over TCP: a player asking for UDP gets "461 Unsupported
-# transport" and asks again for TCP. HTTP (MJPEG cameras) is one request whose
-# answer is passed through.
+# transport" and asks again for TCP. HTTP (MJPEG cameras) is one request.
+# TLS for RTSPS and HTTPS ends here, before the loopback connection to Qt.
 
-import base64, hashlib, json, os, re, secrets, socket, sys, threading, time
-from urllib.parse import urlsplit, unquote
+import base64, hashlib, json, os, re, secrets, select, socket, ssl, sys, threading, time
+from urllib.parse import quote, urljoin, urlsplit, unquote
 
 TOKEN = secrets.token_hex(16)
 MAX_HEAD = 64 * 1024
@@ -56,26 +56,77 @@ def route(rid):
         return routes[rid]
 
 
+class TlsStream:
+    # RTSP reads and writes in separate threads. Serialize calls into OpenSSL,
+    # releasing the lock whenever the socket needs to wait for I/O.
+    def __init__(self, sock):
+        self.sock = sock
+        self.lock = threading.Lock()
+        sock.setblocking(False)
+
+    def transfer(self, operation, value):
+        while True:
+            try:
+                with self.lock:
+                    return operation(value)
+            except ssl.SSLWantReadError:
+                select.select([self.sock], [], [])
+            except ssl.SSLWantWriteError:
+                select.select([], [self.sock], [])
+
+    def recv(self, size):
+        return self.transfer(self.sock.recv, size)
+
+    def sendall(self, data):
+        remaining = memoryview(data)
+        while remaining:
+            sent = self.transfer(self.sock.send, remaining)
+            if not sent:
+                raise EOFError
+            remaining = remaining[sent:]
+
+    def shutdown(self, how):
+        with self.lock:
+            self.sock.shutdown(how)
+
+    def close(self):
+        with self.lock:
+            self.sock.close()
+
+
 class Upstream:
+    PORTS = {"rtsp": 554, "rtsps": 322, "http": 80, "https": 443}
+
     def __init__(self, url):
         u = urlsplit(url)
-        self.scheme = u.scheme.lower()
+        self.scheme = u.scheme
+        self.tls = self.scheme in ("https", "rtsps")
+        if self.scheme not in self.PORTS or not u.hostname:
+            raise ValueError("Unsupported stream URL")
         self.user = unquote(u.username or "")
         self.password = unquote(u.password or "")
-        self.host = u.hostname or ""
-        self.port = u.port or (554 if self.scheme == "rtsp" else 80)
+        self.host = u.hostname.encode("idna").decode("ascii")
+        self.port = u.port if u.port is not None else self.PORTS[self.scheme]
         hp = "[%s]" % self.host if ":" in self.host else self.host
         self.hostport = "%s:%d" % (hp, self.port)
-        self.path = (u.path or "/") + ("?" + u.query if u.query else "")
+        self.path = quote(u.path or "/", safe="/%:@!$&'()*+,;=")
+        if u.query:
+            self.path += "?" + quote(u.query, safe="/?%:@!$&'()*+,;=[]")
         self.base = "%s://%s%s" % (self.scheme, self.hostport, self.path)
         self.auth = None
         self.nc = 0
 
     def connect(self):
         s = socket.create_connection((self.host, self.port), timeout=5)
+        if self.tls:
+            try:
+                s = ssl.create_default_context().wrap_socket(s, server_hostname=self.host)
+            except OSError:
+                s.close()
+                raise
         s.settimeout(None)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-        return s
+        return TlsStream(s) if self.scheme == "rtsps" else s
 
     # --- login ----------------------------------------------------------------
     def challenge(self, values):
@@ -206,6 +257,7 @@ class Session:
         self.pending = {}
         self.cseq = 0
         self.local = ""
+        self.controls = {}
 
     def close(self):
         for s in (self.client, self.upsock):
@@ -222,18 +274,32 @@ class Session:
             lines.append("CSeq: " + cseq)
         self.client.sendall(pack(lines))
 
-    # Our address <-> the camera's, in everything the two sides tell each other.
-    def to_camera(self, url):
-        if url == "*":
-            return url
-        rest = url[len(self.local):]
-        if rest.startswith("/~"):
-            return "rtsp://" + self.up.host_raw + rest[2:]
-        return self.up.base + rest
+    def player_address(self, url):
+        for address, target in self.controls.items():
+            if target == url:
+                return address
+        address = "%s/c%d" % (self.local, len(self.controls))
+        self.controls[address] = url
+        return address
 
-    def to_player(self, text):
-        text = text.replace(self.up.base, self.local)
-        return self.host_re.sub(lambda m: self.local + "/~" + (m.group(1) or ""), text)
+    def player_sdp(self, body, base):
+        lines = body.decode("latin-1").splitlines(keepends=True)
+        media = False
+        for i, line in enumerate(lines):
+            if line.startswith("m="):
+                media = True
+            if not line.startswith("a=control:"):
+                continue
+            value = line[10:].strip()
+            if value == "*":
+                continue
+            # FFmpeg appends a relative track to the aggregate RTSP URL.
+            parts = urlsplit(base)
+            control = urljoin(parts._replace(path=parts.path.rstrip("/") + "/").geturl(), value)
+            if not media:
+                base = control
+            lines[i] = "a=control:" + self.player_address(control) + "\r\n"
+        return "".join(lines).encode("latin-1")
 
     def open(self, url):
         """Check the token, find the camera; returns the request path's route."""
@@ -244,11 +310,8 @@ class Session:
         if not target:
             return False
         self.up = Upstream(target)
-        h = self.up.host
-        self.up.host_raw = "[%s]" % h if ":" in h else h
         self.local = "rtsp://127.0.0.1:%d/%s/%s" % (self.port, TOKEN, m.group(2))
-        host = re.escape(self.up.host_raw)
-        self.host_re = re.compile(r"rtsp://" + host + r"(:\d+)?(?![\w.-])", re.I)
+        self.controls[self.local] = self.up.base
         return True
 
     # --- RTSP -----------------------------------------------------------------
@@ -280,19 +343,20 @@ class Session:
             method, url, _ = (lines[0].split(" ") + ["", ""])[:3]
             cseq = header(lines, "cseq")
             if self.up is None:
-                if not self.open(url):
+                if not self.open(url) or self.up.scheme not in ("rtsp", "rtsps"):
                     self.reply(404, "Not Found", cseq)
                     return
                 self.upsock = self.up.connect()
                 threading.Thread(target=self.from_camera, daemon=True).start()
-            elif url != "*" and not url.startswith(self.local):
+            target = "*" if url == "*" else self.controls.get(url)
+            if target is None:
                 self.reply(404, "Not Found", cseq)
                 return
             transport = header(lines, "transport") or ""
             if method == "SETUP" and "/TCP" not in transport.upper():
                 self.reply(461, "Unsupported Transport", cseq)
             else:
-                self.send_up({"method": method, "url": self.to_camera(url), "lines": lines,
+                self.send_up({"method": method, "url": target, "lines": lines,
                               "body": body, "cseq": cseq, "retried": False})
             got = reader.message()
             lines, body = got if got else (None, b"")
@@ -323,14 +387,25 @@ class Session:
                     entry["retried"] = True
                     self.send_up(entry)
                     continue
+                if 300 <= code < 400:
+                    self.reply(502, "Upstream Redirect", entry["cseq"])
+                    return
                 out = [lines[0]]
                 if entry["cseq"]:
                     out.append("CSeq: " + entry["cseq"])
-                for l in without(lines, "cseq", "www-authenticate")[1:]:
-                    out.append(self.to_player(l))
+                base = entry["url"]
+                for name in ("content-base", "content-location"):
+                    value = header(lines, name)
+                    if value:
+                        base = urljoin(entry["url"], value)
+                        out.append(name + ": " + self.player_address(base))
+                        break
+                for line in without(lines, "cseq", "www-authenticate", "content-base", "content-location", "location")[1:]:
+                    out.append(re.sub(r"rtsps?://\S+?(?=;seq=|;rtptime=|,\s*url=|\s|$)",
+                                      lambda match: self.player_address(match[0]), line, flags=re.I))
                 ctype = (header(lines, "content-type") or "").lower()
                 if body and "sdp" in ctype:
-                    body = self.to_player(body.decode("latin-1")).encode("latin-1")
+                    body = self.player_sdp(body, base)
                 self.client.sendall(pack(out, body))
         except (OSError, EOFError, ValueError):
             pass
@@ -340,7 +415,7 @@ class Session:
     # --- HTTP -----------------------------------------------------------------
     def http(self, lines):
         method, url, _ = (lines[0].split(" ") + ["", ""])[:3]
-        if method != "GET" or not self.open("http://x" + url) or self.up.scheme != "http":
+        if method != "GET" or not self.open("http://x" + url) or self.up.scheme not in ("http", "https"):
             self.client.sendall(b"HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n")
             return
         auth = None
@@ -361,14 +436,19 @@ class Session:
                 elif len(reader.buf) > MAX_HEAD:
                     return
             code = int((got[0].split(" ") + ["0", "0"])[1] or 0)
-            # Over plain HTTP only digest is answered: basic would put the
-            # password on the network readable.
+            challenges = headers_all(got, "www-authenticate")
+            if not self.up.tls:
+                challenges = [value for value in challenges if value.lower().startswith("digest ")]
             if code == 401 and attempt == 0 and self.up.challenge(
-                    [v for v in headers_all(got, "www-authenticate") if v.lower().startswith("digest")]):
+                    challenges):
                 auth = self.up.authorization("GET", self.up.path)
                 self.upsock.close()
                 continue
-            self.client.sendall(bytes(reader.buf))
+            if 300 <= code < 400:
+                self.client.sendall(b"HTTP/1.0 502 Upstream Redirect\r\nContent-Length: 0\r\n\r\n")
+                return
+            head = without(got, "www-authenticate", "location", "content-location", "link", "refresh")
+            self.client.sendall(("\r\n".join(head) + "\r\n\r\n").encode("latin-1") + reader.buf[end + 4:])
             while True:
                 chunk = self.upsock.recv(65536)
                 if not chunk:

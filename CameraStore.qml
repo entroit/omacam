@@ -129,36 +129,58 @@ Item {
   }
 
   function save() {
-    ensureDir.running = true
+    pendingSave = true
+    Qt.callLater(flushSave)
+  }
+
+  readonly property string helper: decodeURIComponent(Qt.resolvedUrl("camera_store.py").toString().replace(/^file:\/\//, ""))
+  property bool pendingSave: false
+  property string saveError: ""
+
+  function flushSave() {
+    if (!pendingSave || writer.running) return
+    pendingSave = false
+    writer.running = true
   }
 
   Process {
-    id: ensureDir
-    command: ["sh", "-c", "mkdir -p \"$1\" && chmod 700 \"$1\"", "sh", root.configDir]
-    onExited: file.setText(JSON.stringify({ version: 1, cameras: root.cameras }, null, 2) + "\n")
+    id: writer
+    stdinEnabled: true
+    command: ["python3", "-I", root.helper, "save", root.configDir]
+    onStarted: write(JSON.stringify({ version: 1, cameras: root.cameras }) + "\n")
+    onExited: function(exitCode, exitStatus) {
+      root.saveError = exitCode === 0 && exitStatus === 0 ? "" : "Camera changes could not be saved to a private file."
+      if (root.saveError) console.warn("omacam", root.saveError)
+      else if (!root.pendingSave) Qt.callLater(root.refresh)
+      Qt.callLater(root.flushSave)
+    }
   }
 
-  // After the write has landed: a saved file is a new file, made with the
-  // default permissions. Also run on load, for files written by hand. Only
-  // changes the mode when it isn't 600 already: even a no-op chmod touches the
-  // file's metadata, which the watcher below sees as a change, so it would
-  // reload the list again and again (and a reload that lands just after an
-  // add or import would put the old list back).
+  // Repair permissions on files from older versions and manual edits.
   Process {
     id: lockDown
-    command: ["sh", "-c", "[ \"$(stat -c %a -- \"$1\")\" = 600 ] || chmod 600 -- \"$1\"", "omacam-lock", root.path]
+    command: ["python3", "-I", root.helper, "secure", root.configDir]
+    onExited: function(exitCode, exitStatus) {
+      if (exitCode !== 0 || exitStatus !== 0) console.warn("omacam", "Could not secure the existing camera file.")
+    }
   }
 
   FileView {
     id: file
     path: root.path
     watchChanges: true
-    atomicWrites: true
     printErrors: false
     onFileChanged: reload()
-    onLoaded: { root.missing = false; root.parse(text()); lockDown.running = true }
-    onSaved: lockDown.running = true
-    onLoadFailed: { root.missing = true; root.cameras = []; root.loaded = true }
+    onLoaded: {
+      root.missing = false
+      lockDown.running = true
+      if (!writer.running && !root.pendingSave && !root.saveError) root.parse(text())
+    }
+    onLoadFailed: {
+      root.missing = true
+      if (!writer.running && !root.pendingSave && !root.saveError) root.cameras = []
+      root.loaded = true
+    }
   }
 
   // A file that doesn't exist yet can't be watched; look again now and then

@@ -124,7 +124,6 @@ Item {
   // never a low-res stream that doesn't work.
   property bool everLive: false
   property string url: ""
-  property bool viaRelay: false
 
   function start() {
     retryTimer.stop()
@@ -135,16 +134,16 @@ Item {
       stop()
       return
     }
-    // The player gets the relay's address, never one with the login in it.
-    var source = pool.relay.address(key, url)
-    viaRelay = source !== url
     player.stop()
     player.source = ""
+    var source = pool.relay.address(key, url)
     if (source === "") {
-      // The relay is starting: onPortChanged below starts the stream.
       attempting = false
       loaded = false
-      if (pool.relay.broken) {
+      if (!Brands.playbackScheme(url)) {
+        status = "error"
+        message = "Use an RTSP, RTSPS, HTTP, or HTTPS stream URL"
+      } else if (pool.relay.broken) {
         status = "error"
         message = "Couldn't start the stream relay (python3)"
       } else if (!failed) {
@@ -285,7 +284,7 @@ Item {
   Connections {
     target: root.pool.relay
     function onPortChanged() {
-      if (root.held && (root.viaRelay || root.status !== "idle")) root.requestStart()
+      if (root.held || root.live) root.requestStart()
     }
     function onBrokenChanged() { if (root.held && root.pool.relay.broken && !root.live) root.start() }
   }

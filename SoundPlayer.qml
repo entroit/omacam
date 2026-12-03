@@ -13,7 +13,7 @@ Item {
 
   property var camera: null
   property bool muted: false
-  property var relay: null
+  required property var relay
   // Camera id -> true / false once checked whether it really sends sound.
   property var known: ({})
 
@@ -49,11 +49,14 @@ Item {
     player.stop()
     player.source = ""
     if (!wanted) return
-    var source = relay ? relay.address("sound", url) : url
+    var source = relay.address("sound", url)
     if (source === "") return       // relay starting: onPortChanged retries
     player.source = source
     player.play()
-    if (known[cameraId] === undefined && !check.running) { check.forId = cameraId; check.check(Brands.streamUrl(camera, "main")) }
+    if (known[cameraId] === undefined && !check.running) {
+      check.forId = cameraId
+      check.check(relay.address("sound-check", Brands.streamUrl(camera, "main")))
+    }
   }
 
   function retryWithDefaultProbe() {

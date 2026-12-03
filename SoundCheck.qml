@@ -19,14 +19,13 @@ Item {
     _input = url + "\n"
     proc.command = [
       "bash", "-c", 'IFS= read -r url; exec timeout -k 2 9 ffprobe "$@" -/i /dev/stdin < <(printf %s "$url")', "omacam-probe",
-      "-v", "error",
-      "-rtsp_transport", "tcp",
-      "-timeout", "5000000",
+      "-v", "error"
+    ].concat(/^rtsp:\/\//i.test(url) ? ["-rtsp_transport", "tcp", "-timeout", "5000000"] : ["-rw_timeout", "5000000"], [
       "-select_streams", "a:0",
       "-show_entries", "packet=pts_time",
       "-read_intervals", "%+4",
       "-of", "csv=p=0"
-    ]
+    ])
     proc.running = true
   }
 

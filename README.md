@@ -80,7 +80,8 @@ Click the bar icon, then **+** (or **Add your first camera**). Enter a name,
 the brand, the IP address, username and password, then press **Test
 connection**. The brand fills in the stream address, and the test tries that
 brand's known addresses until one answers. For anything not in the list, pick
-**Other / Custom URL** and paste the full `rtsp://` or `http://` address.
+**Other / Custom URL** and paste the full RTSP, RTSPS, HTTP, or HTTPS stream
+address. RTSP streams use TCP. Secure streams need a trusted TLS certificate.
 
 To support another brand, add one line to [`Brands.js`](Brands.js).
 
@@ -333,8 +334,9 @@ untouched, and shows the error at the bottom of **Manage cameras**.
 
 - Video goes straight from the camera to your machine. Nothing is sent
   anywhere else, and nothing is recorded or saved to disk.
-- Cameras are stored in `~/.config/omacam/cameras.json`, readable only by
-  you (mode 600), because it holds the camera passwords.
+- OmaCam stores camera logins in `~/.config/omacam/cameras.json`. It
+  secures the directory (mode 700) and creates the file with mode 600
+  before writing credentials.
 - Logins never appear on a command line: helper processes get them through
   stdin, so other users on the machine can't read them from the process list.
 - Logins stay out of the shell's log too. Qt's video player logs every
