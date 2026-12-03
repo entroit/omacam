@@ -22,6 +22,7 @@ Item {
   property int revision: 0
   // Stream key -> true while it shows pictures.
   property var liveKeys: ({})
+  property var audioTracks: ({})
 
   // Plays camera streams without their login in the address (see RtspRelay).
   readonly property alias relay: relayItem
@@ -30,11 +31,14 @@ Item {
   property var streams: ({})
   property int serial: 0
 
+  function qualityFor(cameraId, quality) {
+    return quality === "sub" && Shared.subBroken[cameraId] ? "main" : quality
+  }
+
   // "<camera id>|<sub|main>", plus "|<tag>" for a view's own connection.
   function keyFor(cameraId, quality, tag) {
     if (!cameraId) return ""
-    var q = quality === "sub" && Shared.subBroken[cameraId] ? "main" : quality
-    return cameraId + "|" + q + (tag ? "|" + tag : "")
+    return cameraId + "|" + qualityFor(cameraId, quality) + (tag ? "|" + tag : "")
   }
 
   function nextTag() { serial += 1; return "own" + serial }
@@ -63,6 +67,15 @@ Item {
     stream.destroy()
   }
 
+  function revokeMissing(cameras) {
+    var enabled = Object.create(null)
+    for (var camera of cameras) if (camera.enabled !== false) enabled[camera.id] = true
+    for (var key in streams) {
+      var stream = streams[key]
+      if (stream.cameraId && !enabled[stream.cameraId]) stream.stop()
+    }
+  }
+
   function setLive(key, live) {
     if ((liveKeys[key] === true) === live) return
     var k = {}
@@ -70,6 +83,24 @@ Item {
     if (live) k[key] = true
     else delete k[key]
     liveKeys = k
+  }
+
+  function setAudioTrack(url, hasAudio) {
+    if (hasAudio && audioTracks[url] === true) return
+    var tracks = Object.assign({}, audioTracks)
+    tracks[url] = hasAudio ? true : Date.now() + 30000
+    audioTracks = tracks
+  }
+
+  function expireAudioTracks(sources, now) {
+    var tracks = null
+    for (var stream of sources) {
+      var expires = audioTracks[stream]
+      if (typeof expires !== "number" || expires > now) continue
+      if (!tracks) tracks = Object.assign({}, audioTracks)
+      delete tracks[stream]
+    }
+    if (tracks) audioTracks = tracks
   }
 
   function markSubBroken(cameraId) {

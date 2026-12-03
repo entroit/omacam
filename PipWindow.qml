@@ -185,7 +185,7 @@ PanelWindow {
         spacing: 6
         Rectangle { visible: !tile.feed.live; anchors.verticalCenter: parent.verticalCenter; width: 6; height: 6; radius: 3; color: tile.feed.failed ? root.th.urgent : root.th.warn }
         Text { text: root.camera ? root.camera.name : ""; textFormat: Text.PlainText; font.family: root.th.font; font.pixelSize: 11; font.weight: Font.DemiBold; color: "#ffffff" }
-        Text { visible: root.ctx.soundOn(root.cameraId, "pip:" + root.cameraId) && root.ctx.sound.soundOf(root.cameraId) !== "no"; text: "\u{F057E}"; font.family: root.th.font; font.pixelSize: 12; color: "#ffffff" }
+        Text { visible: root.ctx.soundOn(root.cameraId, "pip:" + root.cameraId) && root.ctx.sound.soundOf(root.camera) === "yes"; text: "\u{F057E}"; font.family: root.th.font; font.pixelSize: 12; color: "#ffffff" }
       }
     }
 
@@ -240,7 +240,8 @@ PanelWindow {
           pal: root.th
           padX: 6; padY: 3
           showLabel: false
-          sound: root.ctx.sound.soundOf(root.cameraId)
+          sound: root.ctx.sound.soundOf(root.camera)
+          canMute: root.ctx.soundOwner === "pip:" + root.cameraId && root.ctx.sound.canMute(root.cameraId)
           on: root.ctx.soundOn(root.cameraId, "pip:" + root.cameraId)
           onClicked: root.ctx.toggleSound(root.cameraId, "pip:" + root.cameraId)
         }

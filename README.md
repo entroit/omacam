@@ -162,8 +162,9 @@ These are the defaults; every key and click can be changed in the
 **Sound** plays only in the enlarged view, fullscreen and pinned players, and
 only for one camera at a time: the view opened or pinned last gets it. Press
 `m` or the speaker button to mute; after 20 s muted the audio stream closes.
-Cameras that announce audio but never send any (microphone off) show
-"No sound".
+Switching cameras stops the previous camera's audio immediately. An active
+player can be muted while OmaCam checks for audio. Cameras with no audio
+track or no audio packets show "No sound".
 
 ### Keybinding and IPC
 
@@ -324,9 +325,8 @@ untouched, and shows the error at the bottom of **Manage cameras**.
   fullscreen and pinned players add the full-quality stream; until it is live
   the low-res picture is shown, and it stays connected 30 s after you leave so
   switching back and forth is instant.
-- Opening a view first shows a fresh still picture from each camera, fetched
-  over HTTP and kept only in memory. The live video takes over once the camera
-  sends its first full frame.
+- Opening a view can show a fresh still picture while the camera connects.
+  OmaCam keeps the picture in memory until the live video takes over.
 - When everything is closed, the widget checks once a minute which cameras
   answer on the network, and the bar shows `online/total`.
 
@@ -353,8 +353,11 @@ untouched, and shows the error at the bottom of **Manage cameras**.
   into shell commands. An imported camera is contacted at the address the
   share names, which is why the preview lists every address, unticks
   non-local ones and asks you to import only from people you trust.
-- Still pictures are fetched over HTTPS. Logins are never sent in readable
-  form over plain HTTP.
+- OmaCam verifies the camera certificate when fetching snapshots over HTTPS.
+  For a legacy camera you trust, **Allow unverified HTTPS for snapshots from
+  this camera** enables self-signed certificates and older TLS versions. This
+  setting stays on your machine when you share a camera. Some presets can fall
+  back to plain HTTP with Digest authentication.
 - Give OmaCam a **view-only camera account** rather than the admin login.
   Watching needs no more than that.
 
@@ -391,6 +394,11 @@ connected all the time**.
 Run `omarchy-restart-shell`. Plugin hot reload keeps already-loaded files
 cached.
 </details>
+
+## Tests
+
+Run `python3 -m unittest discover -s tests` and `omarchy plugin validate .`.
+The headless runtime tests use Quickshell. The JavaScript tests use Node.js.
 
 ## License
 

@@ -35,8 +35,9 @@ function load(file, names) {
   const src = fs.readFileSync(file, 'utf8').replace(/^\.pragma library.*$/m, '')
   return new Function(src + '\nreturn {' + names.join(',') + '};')()
 }
-const Brands = load(process.argv[2], ['checkCamera', 'displayUrl', 'identity', 'streamUrl', 'hostLabel', 'credentials', 'snapshotRequest', 'splitHost', 'validHost', 'brandTable'])
+const Brands = load(process.argv[2], ['checkCamera', 'displayUrl', 'identity', 'streamUrl', 'cameraEndpoint', 'hostLabel', 'credentials', 'snapshotRequest', 'splitHost', 'validHost', 'brandTable'])
 const Config = load(process.argv[3], ['DEFAULTS', 'sanitize', 'merge', 'matches', 'validKeys'])
+const Shared = load(require('path').join(require('path').dirname(process.argv[2]), 'Shared.js'), ['claimSound', 'releaseSound'])
 """
 
 
@@ -411,6 +412,20 @@ class PanelScript(unittest.TestCase):
 
 
 class UrlHelpers(unittest.TestCase):
+    def test_ipv6_and_secure_reachability(self):
+        result = node("""
+const https = Brands.cameraEndpoint({brand: 'custom', url: 'https://user:dummy@camera.example/live?token=fixture'})
+const rtsps = Brands.cameraEndpoint({brand: 'custom', url: 'rtsps://[2001:db8::1]/live'})
+const camera = {brand: 'tapo', host: '[2001:db8::1]:8554'}
+const unsafePreset = Brands.cameraEndpoint({brand: 'tapo', host: 'http://user:dummy@camera.example/live'})
+console.log(JSON.stringify({ https: [https.host, https.port], rtsps: [rtsps.host, rtsps.port], url: Brands.streamUrl(camera, 'main'), unsafePreset }))
+""")
+        self.assertEqual(result, {
+            "https": ["camera.example", 443], "rtsps": ["2001:db8::1", 322],
+            "url": "rtsp://[2001:db8::1]:8554/stream1",
+            "unsafePreset": None,
+        })
+
     @unittest.skipIf(NODE is None, "node is not installed")
     def test_display_url_and_identity_survive_malformed_percent(self):
         cams = [
@@ -447,6 +462,50 @@ console.log(JSON.stringify(cams.map(c => {
         self.assertTrue(res[4]["identity"].startswith("custom|rtsp://h.com"))
         self.assertNotIn("a:b", res[4]["identity"])       # no login in an identity
         self.assertIn("%EF%BF%BD", res[6]["streamUrl"])      # a lone surrogate becomes U+FFFD, not an exception
+
+
+class SoundOwnership(unittest.TestCase):
+    def test_one_owner_across_monitors_and_restore_on_unpin(self):
+        result = node("""
+const left = { soundOwner: "" }, right = { soundOwner: "" }
+Shared.claimSound(left, "enlarged")
+Shared.claimSound(left, "pip")
+Shared.claimSound(right, "fullscreen")
+const fullscreen = [left.soundOwner, right.soundOwner]
+Shared.releaseSound(right, "fullscreen")
+const pin = [left.soundOwner, right.soundOwner]
+Shared.releaseSound(left, "pip")
+console.log(JSON.stringify([fullscreen, pin, [left.soundOwner, right.soundOwner]]))
+""")
+        self.assertEqual(result, [["", "fullscreen"], ["pip", ""], ["enlarged", ""]])
+
+
+class ViewerHistory(unittest.TestCase):
+    def test_back_returns_to_wall_and_then_to_the_original_view(self):
+        source = os.path.join(ROOT, "Panel.qml")
+        with open(source) as panel:
+            text = panel.read()
+        methods = [re.search(r"^  (function " + name + r"\([^\n]*\).*?^  })", text, re.M | re.S).group(1)
+                   for name in ("openWall", "openFullscreen", "viewerBack")]
+        result = node(r"""
+const methods = JSON.parse(fs.readFileSync(0, 'utf8'))
+const state = {
+  opened: true, view: "grid", viewerMode: "", viewerFrom: "", viewerBackToWall: false, viewerId: "",
+  snapshots: {fetch() {}}, cameraStore: {enabledCameras: [], find: () => null},
+  close() { this.opened = false }, openPopup() { this.opened = true },
+}
+const run = new Function('state', 'with (state) { return {' + methods.map(function(method) {
+  return method.match(/function (\w+)/)[1] + ': ' + method
+}).join(',') + '} }')
+const viewer = run(state)
+viewer.openWall()
+viewer.openFullscreen("fixture")
+viewer.viewerBack()
+const wall = state.viewerMode
+viewer.viewerBack()
+console.log(JSON.stringify([wall, state.viewerMode, state.view, state.opened]))
+""", json.dumps(methods))
+        self.assertEqual(result, ["wall", "", "grid", True])
 
 
 class Scope(unittest.TestCase):

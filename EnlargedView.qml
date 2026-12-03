@@ -114,7 +114,8 @@ Column {
           spacing: 6
           SoundButton {
             pal: root.pal
-            sound: root.ctx.sound.soundOf(root.ctx.focusId)
+            sound: root.ctx.sound.soundOf(root.camera)
+            canMute: root.ctx.soundOwner === "enlarged" && root.ctx.sound.canMute(root.ctx.focusId)
             on: root.ctx.soundOn(root.ctx.focusId, "enlarged")
             key: Config.label(root.ctx.config.keys.enlarged.sound)
             onClicked: root.ctx.toggleSound(root.ctx.focusId, "enlarged")

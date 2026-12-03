@@ -23,6 +23,7 @@ Column {
   property string foundBrand: ""    // set when the search found a different brand
   property bool reveal: false
   property string error: ""
+  property bool allowInsecureSnapshots: false
 
   readonly property bool custom: brand === "custom"
   readonly property var draft: ({ name: name, brand: brand, host: host, url: url, user: user, password: password, variant: variant })
@@ -41,6 +42,7 @@ Column {
     url = record ? record.url : ""
     user = record ? record.user : "admin"
     password = record ? record.password : ""
+    allowInsecureSnapshots = !!record && record.allowInsecureSnapshots === true
     variant = record ? (record.variant || 0) : 0
     foundBrand = ""
     saveAfterTest = false
@@ -63,7 +65,15 @@ Column {
   function test() {
     error = ""
     foundBrand = ""
-    finder.find(draft)
+    var checked = Brands.checkCamera(Object.assign({}, draft, { name: name.trim() || "Camera" }), { form: true })
+    if (!checked.ok) { error = checked.error; saveAfterTest = false; return }
+    finder.find(checked.record)
+  }
+
+  function invalidateConnection() {
+    saveAfterTest = false
+    finder.cancel()
+    finder.result = null
   }
 
   function testFinished(r) {
@@ -102,13 +112,16 @@ Column {
     var checked = checkDraft()
     if (!checked.ok) { error = checked.error; return }
     var record = checked.record
-    var id = source ? ctx.store.update(source.id, record) : ctx.store.add(record)
+    record.allowInsecureSnapshots = !custom && allowInsecureSnapshots
+    var id = source ? ctx.store.update(source.id, record, source) : ctx.store.add(record)
+    if (!id) { error = ctx.store.loadError || "This camera could not be saved."; return }
     ctx.formSaved(id)
   }
 
   // Switch to a custom URL pre-filled with what the brand would have used.
   function editUrl() {
     var full = Brands.streamUrl({ brand: brand, host: host, user: "", password: "", variant: variant }, "main")
+    invalidateConnection()
     brand = "custom"
     brandBox.value = "custom"
     url = full
@@ -125,7 +138,7 @@ Column {
     order[(i + (back ? order.length - 1 : 1)) % order.length].forceActiveFocus()
   }
 
-  StreamFinder { id: finder; onFinished: function(r) { root.testFinished(r) } }
+  StreamFinder { id: finder; relay: root.ctx.pool.relay; onFinished: function(r) { root.testFinished(r) } }
 
   Shortcut {
     sequence: "Ctrl+T"
@@ -192,7 +205,7 @@ Column {
         showLabel: false
         value: root.brand
         options: Brands.options()
-        onChanged: function(v) { root.brand = v; root.variant = 0; root.foundBrand = ""; finder.cancel(); finder.result = null }
+        onChanged: function(v) { root.brand = v; root.variant = 0; root.foundBrand = ""; root.invalidateConnection() }
       }
     }
   }
@@ -210,7 +223,7 @@ Column {
       text: root.host
       placeholderText: "192.168.1.42"
       font.family: root.pal.font
-      onTextEdited: { root.host = text; finder.cancel(); finder.result = null }
+      onTextEdited: { root.host = text; root.invalidateConnection() }
       Keys.onEscapePressed: root.ctx.cancelForm()
       Keys.onReturnPressed: root.save()
     }
@@ -228,12 +241,12 @@ Column {
       width: parent.width
       text: root.url
       placeholderText: "rtsp://192.168.1.60:554/live"
-      onTextEdited: { root.url = text; finder.cancel(); finder.result = null }
+      onTextEdited: { root.url = text; root.invalidateConnection() }
       Keys.onEscapePressed: root.ctx.cancelForm()
       Keys.onReturnPressed: root.save()
     }
     Text {
-      text: "rtsp:// or http:// (MJPEG). Username and password stay separate."
+      text: "RTSP, RTSPS, HTTP, or HTTPS. Enter the login separately or in the URL."
       font.family: root.pal.font
       font.pixelSize: Style.font.caption + 1
       color: root.pal.dim
@@ -254,7 +267,7 @@ Column {
         width: parent.width
         text: root.user
         placeholderText: "admin"
-        onTextEdited: { root.user = text; finder.cancel(); finder.result = null }
+        onTextEdited: { root.user = text; root.invalidateConnection() }
         Keys.onEscapePressed: root.ctx.cancelForm()
         Keys.onReturnPressed: root.save()
       }
@@ -271,7 +284,7 @@ Column {
         text: root.password
         password: !root.reveal
         rightPadding: 38
-        onTextEdited: { root.password = text; finder.cancel(); finder.result = null }
+        onTextEdited: { root.password = text; root.invalidateConnection() }
         Keys.onEscapePressed: root.ctx.cancelForm()
         Keys.onReturnPressed: root.save()
 
@@ -284,6 +297,23 @@ Column {
           onClicked: root.reveal = !root.reveal
         }
       }
+    }
+  }
+
+  Row {
+    visible: !root.custom && Brands.snapshotRequest(root.draft) !== null
+    spacing: 8
+    ToggleSwitch {
+      id: snapshotTrust
+      checked: root.allowInsecureSnapshots
+      onToggled: root.allowInsecureSnapshots = !root.allowInsecureSnapshots
+    }
+    Text {
+      anchors.verticalCenter: snapshotTrust.verticalCenter
+      text: "Allow unverified HTTPS for snapshots from this camera"
+      color: root.pal.dim
+      font.family: root.pal.font
+      font.pixelSize: Style.font.bodySmall
     }
   }
 
@@ -379,7 +409,7 @@ Column {
               : root.result.ok ? "Connected"
               : root.result.kind === "auth" ? "Wrong username or password"
               : root.result.kind === "offline" ? "Couldn't reach " + (Brands.hostLabel(root.draft) || "the camera")
-              : root.custom ? "No video at this address"
+              : root.custom ? root.result.message || "No video at this address"
               : "No video stream found"
           font.family: root.pal.font
           font.pixelSize: Style.font.title

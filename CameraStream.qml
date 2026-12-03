@@ -105,10 +105,11 @@ Item {
   onHeldChanged: {
     if (held) {
       linger.stop()
-      if (status === "idle") requestStart()
+      if (!live && !attempting && !probing && !retryTimer.running && !reconnect.running) requestStart()
     } else {
       linger.interval = live && !personal ? pool.lingerMs : 1500
       linger.restart()
+      if (!live || personal) stop()
     }
   }
   Timer { id: linger; onTriggered: root.pool.dispose(root) }
@@ -169,6 +170,7 @@ Item {
     loaded = false
     player.stop()
     player.source = ""
+    pool.relay.forget(key)
     status = "idle"
   }
 
@@ -193,6 +195,7 @@ Item {
     loaded = false
     lastFrame = Date.now()
     everLive = true
+    if (!personal) pool.setAudioTrack(url, player.hasAudio)
     status = "live"
     message = ""
   }
@@ -201,6 +204,7 @@ Item {
   // while reconnecting quietly, as for a stream that ended.
   function dropped() {
     if (status !== "live" || probing) return
+    if (!held) { stop(); return }
     status = "connecting"
     player.stop()
     reconnect.restart()
@@ -211,23 +215,26 @@ Item {
   function requestStart() { startDelay.restart() }
   Timer { id: startDelay; interval: 30; onTriggered: if (root.held || root.live) root.start() }
 
-  onConfigUrlChanged: if (held && status !== "idle") { status = "connecting"; requestStart() }
+  onConfigUrlChanged: {
+    if (status === "idle") return
+    stop()
+    if (held) requestStart()
+  }
   onEnabled_Changed: if (!enabled_) stop()
   Component.onCompleted: { if (!output) output = parking; requestStart() }
-  Component.onDestruction: { pool.setLive(key, false); player.stop() }
+  Component.onDestruction: { pool.setLive(key, false); player.stop(); pool.relay.forget(key) }
 
   MediaPlayer {
     id: player
     videoOutput: root.output
     playbackOptions.playbackIntent: root.pool.lowLatency ? PlaybackOptions.PlaybackIntent.LowLatencyStreaming : PlaybackOptions.PlaybackIntent.Playback
+    onHasAudioChanged: if (hasAudio && root.live && !root.personal) root.pool.setAudioTrack(root.url, true)
     onMediaStatusChanged: {
       if (!root.attempting && root.status !== "live") return
       if (mediaStatus === MediaPlayer.BufferedMedia || mediaStatus === MediaPlayer.LoadedMedia) {
         if (root.attempting) root.loaded = true
       } else if (mediaStatus === MediaPlayer.EndOfMedia && root.status === "live") {
-        // Stream dropped mid-way: reconnect quietly.
-        root.status = "connecting"
-        reconnect.restart()
+        root.dropped()
       } else if (mediaStatus === MediaPlayer.InvalidMedia) {
         root.fail()
       }
@@ -293,9 +300,10 @@ Item {
 
   Probe {
     id: probe
+    relay: root.pool.relay
     onFinished: function(r) {
       root.probing = false
-      if (!root.held) return
+      if (!root.held) { root.stop(); return }
       // The low-res stream doesn't work for some cameras (wrong address, or
       // a format the player can't show): their views move to the full one.
       // A camera that is offline or refuses the login isn't one of them.

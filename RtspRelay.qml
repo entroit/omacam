@@ -18,6 +18,18 @@ Item {
   property int _serial: 0
   property int _fails: 0
 
+  function probeKey() {
+    _serial += 1
+    return "probe-" + _serial
+  }
+
+  function forget(key) {
+    var route = _routes[key]
+    if (!route) return
+    delete _routes[key]
+    proc.write(JSON.stringify({ id: route.id }) + "\n")
+  }
+
   function address(key, url) {
     var scheme = Brands.playbackScheme(url)
     if (!scheme || !ready) return ""

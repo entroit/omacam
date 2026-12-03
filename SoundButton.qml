@@ -1,20 +1,18 @@
 import QtQuick
 
-// Speaker toggle for the views that can play sound. Shows "No sound" (and
-// can't be pressed) when the camera's audio track turned out to be empty.
+// The control becomes available once the camera sends audio.
 ActionButton {
   id: root
 
-  property string sound: "unknown"   // from CameraFeed: unknown · yes · no
+  property string sound: "unknown"
+  property bool canMute: false
   property bool on: false            // currently audible
   property bool showLabel: true
   property string key: ""            // keyboard hint, e.g. "m"
 
-  readonly property bool silent: sound === "no"
-
-  icon: silent ? "\u{F0581}" : on ? "\u{F057E}" : "\u{F075F}"   // volume_off · volume_high · volume_mute
-  text: !showLabel ? "" : silent ? "No sound" : on ? "Sound" : "Muted"
-  hint: silent || !showLabel ? "" : key
-  selected: on && !silent
-  enabled: !silent
+  enabled: sound === "yes" || (sound === "unknown" && canMute)
+  icon: !enabled ? "\u{F0581}" : on ? "\u{F057E}" : "\u{F075F}"   // volume_off · volume_high · volume_mute
+  text: !showLabel ? "" : sound === "no" ? "No sound" : !enabled ? "Checking sound…" : on ? "Sound" : "Muted"
+  hint: enabled && showLabel ? key : ""
+  selected: on && enabled
 }

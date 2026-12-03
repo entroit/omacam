@@ -54,6 +54,10 @@ Column {
   property var preview: null           // { created, includesLogins, settings }
   property bool applySettings: false
   property bool applying: false        // shared settings are being backed up and applied
+  property bool savingCameras: false
+  property string cameraSummary: ""
+  property string settingsSummary: ""
+  property bool importFailed: false
   property int skippedCount: 0         // cameras in the share that failed the check here
   readonly property int selectedCount: rows.filter(function(r) { return r.selected }).length
 
@@ -94,6 +98,10 @@ Column {
     preview = null
     skippedCount = 0
     applying = false
+    savingCameras = false
+    cameraSummary = ""
+    settingsSummary = ""
+    importFailed = false
     found = []
     working = false
     reveal = false
@@ -273,7 +281,7 @@ Column {
       if (!checked.ok) { skipped++; continue }
       var cam = checked.record
       cam.scope = ["local", "loopback", "linklocal"].indexOf(rec.scope) !== -1 ? rec.scope : "public"
-      var web = cam.brand === "custom" && /^http:/i.test(cam.url)
+      var web = cam.brand === "custom" && /^https?:/i.test(cam.url)
       var id = Brands.identity(cam)
       var have = existing[id]
       var state = seen[id] ? "repeat" : !have ? "new" : (!answer.includesLogins || (have.user === cam.user && have.password === cam.password)) ? "same" : "login"
@@ -317,14 +325,23 @@ Column {
       if (r.status === "new") add.push(checked.record)
       else if (r.status === "login") logins.push({ id: r.existingId, user: checked.record.user, password: checked.record.password })
     }
-    ctx.store.addMany(add)
-    for (var k = 0; k < logins.length; k++) ctx.store.updateLogin(logins[k].id, logins[k].user, logins[k].password)
+    if ((add.length || logins.length) && (!ctx.store.writable || ctx.store.saving)) {
+      say(ctx.store.loadError || "Wait for the camera changes to finish saving.", "warn")
+      return
+    }
+    var added = ctx.store.addMany(add).length
+    var updated = 0
+    for (var k = 0; k < logins.length; k++) {
+      if (ctx.store.updateLogin(logins[k].id, logins[k].user, logins[k].password)) updated++
+      else skipped++
+    }
+    savingCameras = added > 0 || updated > 0
     var parts = []
-    if (add.length > 0) parts.push("Added " + add.length + (add.length === 1 ? " camera" : " cameras"))
-    if (logins.length > 0) parts.push("updated " + logins.length + (logins.length === 1 ? " login" : " logins"))
+    if (added > 0) parts.push("Added " + added + (added === 1 ? " camera" : " cameras"))
+    if (updated > 0) parts.push("updated " + updated + (updated === 1 ? " login" : " logins"))
     if (skipped > 0) parts.push(skipped + " skipped")
     var summary = parts.length > 0 ? parts.join(", ") + "." : "No cameras were changed."
-    summary = summary.charAt(0).toUpperCase() + summary.slice(1)
+    cameraSummary = summary.charAt(0).toUpperCase() + summary.slice(1)
     var settings = applySettings ? preview.settings : null
     rows = []
     preview = null
@@ -334,22 +351,40 @@ Column {
     stage = "done"
     if (settings !== null && ctx.config.error === "") {
       applying = true
-      say(summary, "ok")
-      ctx.config.replaceWithBackup(settings)      // finishes even if this view is closed meanwhile
-    } else {
-      say(summary + (settings !== null ? " The settings weren't applied because config.json has an error." : ""), settings !== null ? "warn" : "ok")
+      ctx.config.replaceWithBackup(settings)
+    } else if (settings !== null) {
+      settingsSummary = "Settings could not be applied because config.json has an error."
+      importFailed = true
+    }
+    importStatus()
+  }
+
+  function importStatus() {
+    if (savingCameras || applying) say("Saving import…", "")
+    else say([cameraSummary, settingsSummary].filter(Boolean).join(" "), importFailed ? "warn" : "ok")
+  }
+
+  Connections {
+    target: root.ctx.store
+    function onSaved(ok) {
+      if (!root.savingCameras) return
+      root.savingCameras = false
+      if (!ok) {
+        root.cameraSummary = "Camera changes could not be saved."
+        root.importFailed = true
+      }
+      root.importStatus()
     }
   }
 
-  // config.json is copied to config.json.bak before shared settings replace it
-  // (Settings does both, so closing this view can't lose the change).
   Connections {
     target: root.ctx.config
     function onReplaced(ok) {
       if (!root.applying) return
       root.applying = false
-      if (ok) root.say(root.status + " Settings applied; the previous ones are in config.json.bak.", "ok")
-      else root.say(root.status + " The settings weren't applied: config.json couldn't be backed up first.", "warn")
+      root.settingsSummary = ok ? "Settings saved." : "Settings could not be saved."
+      if (!ok) root.importFailed = true
+      root.importStatus()
     }
   }
 
