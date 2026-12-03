@@ -35,6 +35,7 @@ Column {
   }
   Probe {
     id: lookup
+    relay: root.ctx.pool.relay
     property string cameraId: ""
     onFinished: function(r) {
       if (r.ok && r.width > 0) { Shared.mainResolution[cameraId] = r.width + "\u00d7" + r.height; root.resolutionsKnown++ }
@@ -451,10 +452,10 @@ Column {
       // A config.json that isn't valid JSON is ignored until it's fixed.
       text: root.ctx.config.error !== ""
         ? "config.json has an error, using the last good settings: " + root.ctx.config.error
-        : "Drag to reorder — the order here is the order in the dropdown and the 1-9 keys."
+        : root.ctx.config.saveError || "Drag to set the dropdown order and number shortcuts."
       font.family: root.pal.font
       font.pixelSize: Style.font.caption + 1
-      color: root.ctx.config.error !== "" ? root.pal.warn : root.pal.dim
+      color: root.ctx.config.error !== "" || root.ctx.config.saveError !== "" ? root.pal.warn : root.pal.dim
     }
     Text {
       anchors { right: parent.right; verticalCenter: parent.verticalCenter }

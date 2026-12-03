@@ -12,6 +12,7 @@ import "Brands.js" as Brands
 //   kind: ok · auth · notfound · offline
 Item {
   id: root
+  required property var relay
   visible: false
 
   property bool running: false
@@ -47,15 +48,19 @@ Item {
       next()
       return
     }
-    var hp = Brands.splitHost(camera.host, 80)
-    detect.command = ["curl", "-s", "-i", "-L", "-k", "--max-redirs", "3", "-m", "4", "--max-filesize", "400000", "http://" + hp.host + "/"]
+    var hp = Brands.cameraEndpoint(camera)
+    if (!hp) {
+      done({ ok: false, kind: "error", message: "Enter a valid camera host without login information." })
+      return
+    }
+    detect.command = ["curl", "-s", "-i", "-L", "-k", "--max-redirs", "3", "-m", "4", "--max-filesize", "400000", "http://" + Brands.urlHost(hp.host) + "/"]
     detect.running = true
   }
 
   function cancel() {
+    running = false
     detect.running = false
     probe.cancel()
-    running = false
   }
 
   function buildQueue(first) {
@@ -126,6 +131,7 @@ Item {
 
   Probe {
     id: probe
+    relay: root.relay
     onFinished: function(r) {
       if (!root.running) return
       var c = root._current
@@ -133,6 +139,7 @@ Item {
         root.done({ ok: true, kind: "ok", brand: c.brand, variant: c.variant, width: r.width, height: r.height, fps: r.fps, codec: r.codec, message: "" })
         return
       }
+      if (c.brand === "custom") { root.done(r); return }
       var kinds = root._kinds
       kinds[r.kind] = true
       root._kinds = kinds

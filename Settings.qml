@@ -33,63 +33,55 @@ Item {
 
   function seconds(v, fallback) { var n = Number(v); return isFinite(n) && n >= 0 ? n : fallback }
 
-  // set("connection.alwaysConnected", true). Applies at once; not written
-  // while the file has an error, so a half-edited file is never overwritten.
-  function set(key, value) {
-    raw = Config.withValue(raw, key, value)
-    if (error === "") write(raw)
-  }
-
-  // Settings from a share: cleaned up (Config.sanitize, with the settings in
-  // use as the fallback) and written, unless the file has an error.
-  function replace(obj) {
-    raw = Config.sanitize(obj, values)
-    if (error === "") write(raw)
-  }
-
-  // replace(), after config.json is copied to config.json.bak (nothing is
-  // replaced when that copy fails). The copy and the replacement finish by
-  // themselves, whether or not the share view that asked is still open;
-  // `replaced(ok)` tells a view that is. Settings aren't secret, so there is no
-  // reason to drop them on the floor if the view closes in the meantime.
+  readonly property string directory: path.replace(/\/[^\/]*$/, "")
+  readonly property string helper: decodeURIComponent(Qt.resolvedUrl("camera_store.py").toString().replace(/^file:\/\//, ""))
+  property var pending: []
+  property var batch: []
+  property string saveError: ""
   signal replaced(bool ok)
-  property var pendingReplace: null
+
+  function set(key, value) {
+    if (error !== "") return
+    enqueue({ op: "set", key: key, value: value })
+  }
 
   function replaceWithBackup(obj) {
     if (error !== "") { replaced(false); return }
-    pendingReplace = obj
-    backup.running = true
+    enqueue({ op: "replace", value: Config.sanitize(obj, values) })
+  }
+
+  function enqueue(operation) {
+    pending = pending.concat([operation])
+    Qt.callLater(flush)
+  }
+
+  function flush() {
+    if (!pending.length || batch.length || writer.running) return
+    batch = pending
+    pending = []
+    writer.running = true
   }
 
   Process {
-    id: backup
-    command: ["sh", "-c", 'if [ -e "$1" ]; then cp -p -- "$1" "$1.bak"; fi', "omacam-backup", root.path]
-    onExited: function(code) {
-      var obj = root.pendingReplace
-      root.pendingReplace = null
-      var ok = code === 0 && obj !== null && root.error === ""
-      if (ok) root.replace(obj)
-      root.replaced(ok)
+    id: writer
+    stdinEnabled: true
+    command: ["python3", "-I", root.helper, "settings", root.directory]
+    onStarted: write(JSON.stringify(root.batch) + "\n")
+    onExited: function(code, status) {
+      var ok = code === 0 && status === 0
+      var count = root.batch.filter(function(change) { return change.op === "replace" }).length
+      root.batch = []
+      root.saveError = ok ? "" : "Settings could not be saved."
+      file.reload()
+      for (var i = 0; i < count; i++) root.replaced(ok)
+      Qt.callLater(root.flush)
     }
-  }
-
-  function write(obj) {
-    ensureDir.text = Config.format(obj)
-    ensureDir.running = true
-  }
-
-  Process {
-    id: ensureDir
-    property string text: ""
-    command: ["mkdir", "-p", root.path.replace(/\/[^\/]*$/, "")]
-    onExited: file.setText(text)
   }
 
   FileView {
     id: file
     path: root.path
     watchChanges: true
-    atomicWrites: true
     printErrors: false
     onFileChanged: reload()
     onLoaded: {
@@ -104,11 +96,16 @@ Item {
         console.warn("omacam", root.path + ":", root.error, "(keeping the last good settings)")
       }
     }
-    onLoadFailed: {
+    onLoadFailed: function(failure) {
+      if (failure !== FileViewError.FileNotFound) {
+        root.error = "Unable to read config.json"
+        return
+      }
       if (root.missing) return
       root.missing = true
+      root.error = ""
       root.raw = Config.merge(Config.DEFAULTS, root.seed)
-      root.write(root.raw)
+      root.enqueue({ op: "create", value: root.raw })
     }
   }
 }

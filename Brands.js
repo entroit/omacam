@@ -44,9 +44,53 @@ function options() {
 // "192.168.1.42" or "192.168.1.42:8554" -> { host, port }
 function splitHost(value, fallbackPort) {
   var text = String(value || "").trim().replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "")
-  var match = text.match(/^\[?([^\]]+?)\]?(?::(\d+))?$/)
+  var match = text.match(/^\[([^\]]+)\](?::(\d+))?$/) || text.match(/^([^:]+)(?::(\d+))?$/)
   if (!match) return { host: text, port: fallbackPort }
   return { host: match[1], port: match[2] ? Number(match[2]) : fallbackPort }
+}
+
+var streamPorts = { rtsp: 554, rtsps: 322, http: 80, https: 443 }
+
+function urlHost(host) {
+  return host.indexOf(":") === -1 ? host : "[" + host + "]"
+}
+
+function endpoint(url) {
+  var match = URL_RE.exec(String(url || "").trim())
+  if (!match) return null
+  var scheme = match[1].toLowerCase()
+  var at = match[2].lastIndexOf("@")
+  var authority = match[2].slice(at + 1)
+  if (!/^(?:\[[a-f\d:.]+\]|[^\s:\[\]\\@]+)(?::\d+)?$/i.test(authority)) return null
+  var hp = splitHost(authority, streamPorts[scheme])
+  if (hp.port < 1 || hp.port > 65535) return null
+  return { scheme: scheme, host: hp.host, port: hp.port, authority: authority, tail: match[3],
+           login: at < 0 ? null : match[2].slice(0, at), url: scheme + "://" + authority + match[3] }
+}
+
+function cameraEndpoint(camera) {
+  if (camera.brand === "custom") {
+    var address = endpoint(camera.url)
+    return address ? { host: address.host, port: address.port } : null
+  }
+  var stream = layout(camera)
+  var host = formHost(camera.host)
+  if (!host || /[\s@?#\\]/.test(host)) return null
+  var hp = splitHost(host, stream.port)
+  if (!hp.host || hp.port < 1 || hp.port > 65535) return null
+  if (hp.host.indexOf(":") !== -1 && !validIPv6(hp.host)) return null
+  return hp
+}
+
+// Old custom URLs can contain the login that playback uses. Store those
+// credentials in the same fields as preset cameras so edits replace them.
+function customLogin(camera) {
+  var address = endpoint(camera.url)
+  if (!address || address.login === null) return null
+  var colon = address.login.indexOf(":")
+  var user = unquote(colon < 0 ? address.login : address.login.slice(0, colon))
+  var password = colon < 0 ? "" : unquote(address.login.slice(colon + 1))
+  return { url: address.url, user: user, password: password }
 }
 
 // encodeURIComponent throws on an unpaired surrogate; such text is written
@@ -110,10 +154,10 @@ function streamUrl(camera, quality) {
     return withCredentials(custom, camera.user, camera.password)
   }
   var l = layout(camera)
-  var hp = splitHost(camera.host, l.port)
-  if (!hp.host) return ""
+  var hp = cameraEndpoint(camera)
+  if (!hp) return ""
   var path = quality === "sub" && l.sub ? l.sub : l.main
-  return l.scheme + "://" + credentials(camera.user, camera.password) + hp.host + ":" + hp.port + path
+  return l.scheme + "://" + credentials(camera.user, camera.password) + urlHost(hp.host) + ":" + hp.port + path
 }
 
 // Same URL with the password masked, for display.
@@ -129,7 +173,10 @@ function displayUrl(camera) {
 
 function hostLabel(camera) {
   if (!camera) return ""
-  if (camera.brand === "custom") return String(camera.url || "").replace(/^[a-z]+:\/\/([^@/]*@)?/i, "").split("/")[0]
+  if (camera.brand === "custom") {
+    var address = endpoint(camera.url)
+    return address ? address.authority : ""
+  }
   return splitHost(camera.host, port(camera)).host
 }
 
@@ -176,9 +223,9 @@ function snapshotRequest(camera) {
   if (!camera || camera.brand === "custom") return null
   var s = snapshots[camera.brand]
   if (!s) return null
-  var host = splitHost(camera.host, 80).host
-  if (!host) return null
-  if (host.indexOf(":") !== -1) host = "[" + host + "]"
+  var address = cameraEndpoint(camera)
+  if (!address) return null
+  var host = urlHost(address.host)
   var path = s.path.replace("{user}", enc(camera.user || "")).replace("{password}", enc(camera.password || ""))
   var http = s.auth === "http"
   return {
@@ -199,7 +246,7 @@ function brandTable() {
 }
 
 var HOST_RE = /^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9.-]{0,253}[A-Za-z0-9])?)(?::([0-9]{1,5}))?$/
-var URL_RE = /^(rtsp|http):\/\/([^\/?#]*)([\s\S]*)$/i
+var URL_RE = /^(rtsps?|https?):\/\/([^\/?#]*)([\s\S]*)$/i
 
 function codePoints(text) {
   var n = 0
@@ -360,23 +407,19 @@ function checkCamera(rec, options) {
     if (url === "") return fail("Enter the stream URL.")
     if (codePoints(url) > 2048) return fail("The stream URL is too long.")
     if (/[\u0000- \u007f-\u009f]/.test(url)) return fail("The stream URL can't contain spaces or control characters.")
-    if (form && !playbackScheme(url)) return fail("Use an RTSP, RTSPS, HTTP, or HTTPS stream URL.")
+    var address = endpoint(url)
+    if (!address) return fail("Enter a valid RTSP, RTSPS, HTTP, or HTTPS stream URL.")
     if (!form) {
       if (/[^!-~]|\\/.test(url)) return fail("The stream URL has characters that aren't allowed.")
-      var m = URL_RE.exec(url)
-      if (!m) return fail("The stream URL must start with rtsp:// or http://.")
-      var authority = m[2], userinfo = null
-      var at = authority.lastIndexOf("@")
-      if (at >= 0) { userinfo = authority.slice(0, at); authority = authority.slice(at + 1) }
-      if (authority === "" || !validHost(authority)) return fail("The stream URL needs a valid host and port.")
-      if (userinfo !== null && user === "" && password === "") {
-        var colon = userinfo.indexOf(":")
-        user = unquote(colon < 0 ? userinfo : userinfo.slice(0, colon))
-        password = colon < 0 ? "" : unquote(userinfo.slice(colon + 1))
-        if (user === null || password === null) return fail("The login in the stream URL isn't valid.")
-      }
-      url = m[1].toLowerCase() + "://" + authority + m[3]     // never keeps userinfo
+      if (!validHost(address.authority)) return fail("The stream URL needs a valid host and port.")
     }
+    if (address.login !== null) {
+      var login = customLogin({url: url})
+      if (login.user === null || login.password === null) return fail("The login in the stream URL isn't valid.")
+      user = login.user
+      password = login.password
+    }
+    url = address.url
   } else if (form) {
     host = formHost(s.host)
     if (host === "") return fail("Enter the camera's IP address.")
@@ -384,6 +427,7 @@ function checkCamera(rec, options) {
     if (/[\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff;$`|&<>(){}"'\\@]/.test(host) || host.charAt(0) === "-") {
       return fail("The address can't contain spaces or characters like ; $ | & < > ( ) { } quotes or @.")
     }
+    if (!cameraEndpoint({ brand: brand, host: host, variant: variant })) return fail("Enter a valid camera host and port.")
   } else {
     host = s.host
     if (host === "") return fail("Enter the camera's IP address.")
@@ -405,12 +449,10 @@ function identity(camera) {
   if (!camera) return ""
   var brand = String(camera.brand || "")
   if (brand === "custom") {
-    var m = /^([a-z][a-z0-9+.-]*):\/\/(?:[^@\/?#]*@)?([^\/?#]*)([\s\S]*)$/i.exec(String(camera.url || "").trim())
-    if (!m) return ["custom", String(camera.url || "").trim(), 0].join("|")
-    var scheme = m[1].toLowerCase()
-    var hp = splitHost(m[2], scheme === "http" ? 80 : 554)
-    var dflt = scheme === "http" ? 80 : 554
-    return ["custom", scheme + "://" + hp.host.toLowerCase() + (hp.port === dflt ? "" : ":" + hp.port) + m[3], 0].join("|")
+    var address = endpoint(camera.url)
+    if (!address) return ["custom", String(camera.url || "").trim(), 0].join("|")
+    var portSuffix = address.port === streamPorts[address.scheme] ? "" : ":" + address.port
+    return ["custom", address.scheme + "://" + urlHost(address.host.toLowerCase()) + portSuffix + address.tail, 0].join("|")
   }
   var l = layout(camera)
   var parts = splitHost(camera.host, l ? l.port : 554)

@@ -353,8 +353,6 @@ class Hostile(Base):
             "host port 70000": cam(host="a:70000"),
             "host bad v6": cam(host="[zz::1]"),
             "custom file": cam(brand="custom", host="", url="file:///etc/passwd"),
-            "custom https": cam(brand="custom", host="", url="https://a/b"),
-            "custom rtsps": cam(brand="custom", host="", url="rtsps://a/b"),
             "custom no host": cam(brand="custom", host="", url="rtsp:///x"),
             "custom space": cam(brand="custom", host="", url="rtsp://a/x y"),
             "custom backslash": cam(brand="custom", host="", url="rtsp://a\\b/x"),
@@ -441,16 +439,26 @@ class Hostile(Base):
         ans, p = self.export(cameras=[cam(brand="custom", host="", url=url, user="", password="")], path=self.path("b"))
         c = run(open_req(p))[0]["cameras"][0]
         self.assertEqual((c["url"], c["user"], c["password"]), ("rtsp://192.168.1.5/live?user=a&Password=b&channel=1&TOKEN=z&x=y#frag", "admin", "s3@cr3t"))
-        # user and password already set: userinfo is dropped, they win
+        # Older records may also have separate fields. Preserve playback's inline login.
         ans, p = self.export(cameras=[cam(brand="custom", host="", url=url, user="me", password="pw")], path=self.path("c"))
         c = run(open_req(p))[0]["cameras"][0]
-        self.assertEqual((c["url"].startswith("rtsp://192.168.1.5/live"), c["user"], c["password"]), (True, "me", "pw"))
+        self.assertEqual((c["url"].startswith("rtsp://192.168.1.5/live"), c["user"], c["password"]), (True, "admin", "s3@cr3t"))
         # a crafted share that claims no logins is blanked on the way in, whatever it holds
         got = self.open_text(make_share(good_doc(includesLogins=False, cameras=[cam(brand="custom", host="", url=url)])))
         c = got["cameras"][0]
         self.assertEqual((c["url"], c["user"], c["password"]), ("rtsp://192.168.1.5/live?channel=1&x=y#frag", "", ""))
         # userinfo that does not decode
         self.rejected(good_doc(cameras=[cam(brand="custom", host="", url="rtsp://a%ff:b@h/x", user="", password="")]))
+
+    def test_secure_custom_streams_can_be_shared_without_local_trust(self):
+        cameras = [
+            cam(brand="custom", url="https://camera.example/live", allowInsecureSnapshots=True),
+            cam(brand="custom", url="rtsps://camera.example/live"),
+        ]
+        _, path = self.export(cameras=cameras)
+        shared = run(open_req(path))[0]["cameras"]
+        self.assertEqual([camera["url"] for camera in shared], [camera["url"] for camera in cameras])
+        self.assertTrue(all("allowInsecureSnapshots" not in camera for camera in shared))
 
     def test_preset_with_stale_url_and_custom_with_stale_host(self):
         got = self.open_text(make_share(good_doc(cameras=[cam(url="rtsp://junk"), cam(brand="custom", host="stale", url="rtsp://h/x")])))

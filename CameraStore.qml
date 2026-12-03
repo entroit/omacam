@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "Brands.js" as Brands
 
 // Camera list persisted to ~/.config/omacam/cameras.json (mode 600, since it
 // holds camera passwords). Every bar instance (one per monitor) owns a store;
@@ -37,122 +38,159 @@ Item {
     return id
   }
 
-  function clean(camera) {
+  function clean(camera, legacyId) {
+    var login = camera.brand === "custom" ? Brands.customLogin(camera) : null
+    if (login && (login.user === null || login.password === null)) login = null
     return {
-      id: camera.id || newId(),
+      id: String(camera.id || legacyId || newId()),
       name: String(camera.name || "Camera").trim(),
       brand: String(camera.brand || "hikvision"),
       host: String(camera.host || "").trim(),
-      url: String(camera.url || "").trim(),
-      user: String(camera.user || ""),
-      password: String(camera.password || ""),
+      url: login ? login.url : String(camera.url || "").trim(),
+      user: login ? login.user : String(camera.user || ""),
+      password: login ? login.password : String(camera.password || ""),
       variant: Number(camera.variant) || 0,
-      enabled: camera.enabled !== false
+      enabled: camera.enabled !== false,
+      allowInsecureSnapshots: camera.allowInsecureSnapshots === true
     }
   }
 
+  readonly property bool writable: loaded && loadError === ""
+  property string loadError: ""
+  property var pending: []
+  property var batch: []
+  readonly property bool saving: pending.length !== 0 || batch.length !== 0
+  signal saved(bool ok)
+
   function add(camera) {
+    if (!writable) return ""
     var record = clean(camera)
     cameras = cameras.concat([record])
-    save()
+    enqueue([{ op: "add", id: record.id, record: record }])
     return record.id
   }
 
   // Several new cameras with one save (an import). Returns their ids.
   function addMany(list) {
+    if (!writable) return []
     var records = list.map(function(camera) { var r = clean(camera); r.id = newId(); return r })
     if (records.length === 0) return []
     cameras = cameras.concat(records)
-    save()
+    enqueue(records.map(function(r) { return { op: "add", id: r.id, record: r } }))
     return records.map(function(r) { return r.id })
   }
 
   // Only the login of a camera (a share brought a different one).
   function updateLogin(id, user, password) {
     var i = indexOf(id)
-    if (i < 0) return
+    if (!writable || i < 0) return false
     var next = cameras.slice()
     var record = clean(next[i])
     record.user = String(user || "")
     record.password = String(password || "")
     next[i] = record
     cameras = next
-    save()
+    enqueue([{ op: "update", id: id, fields: { user: record.user, password: record.password } }])
+    return true
   }
 
-  function update(id, camera) {
+  function update(id, camera, original) {
     var i = indexOf(id)
-    if (i < 0) return add(camera)
+    if (!writable || i < 0) return ""
     var next = cameras.slice()
     var merged = clean(camera)
     merged.id = id
-    next[i] = merged
+    var before = original ? clean(original) : next[i]
+    var fields = {}
+    for (var key in merged) {
+      if (key !== "id" && merged[key] !== before[key]) fields[key] = merged[key]
+    }
+    if (Object.keys(fields).length === 0) return id
+    next[i] = Object.assign({}, next[i], fields)
     cameras = next
-    save()
+    enqueue([{ op: "update", id: id, fields: fields }])
     return id
   }
 
   function remove(id) {
+    if (!writable) return
     cameras = cameras.filter(function(c) { return c.id !== id })
-    save()
+    enqueue([{ op: "remove", id: id }])
   }
 
   function setEnabled(id, enabled) {
     var i = indexOf(id)
-    if (i < 0) return
+    if (!writable || i < 0) return
     var next = cameras.slice()
     var record = clean(next[i])
     record.enabled = enabled
     next[i] = record
     cameras = next
-    save()
+    enqueue([{ op: "update", id: id, fields: { enabled: enabled } }])
   }
 
   function move(fromIndex, toIndex) {
-    if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || fromIndex >= cameras.length || toIndex >= cameras.length) return
+    if (!writable || fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || fromIndex >= cameras.length || toIndex >= cameras.length) return
+    var anchor = cameras[toIndex].id
     var next = cameras.slice()
     var item = next.splice(fromIndex, 1)[0]
     next.splice(toIndex, 0, item)
     cameras = next
-    save()
+    enqueue([{ op: "move", id: item.id, anchor: anchor, after: fromIndex < toIndex }])
   }
 
   function parse(content) {
     try {
-      var data = JSON.parse(String(content || "{}"))
-      var list = data instanceof Array ? data : (data.cameras || [])
-      root.cameras = list.map(clean)
+      var data = JSON.parse(String(content))
+      var list = data instanceof Array ? data : data && (data.version === undefined || data.version === 1) ? data.cameras : null
+      if (!Array.isArray(list)) throw new Error("Expected a camera list")
+      var ids = Object.create(null)
+      root.cameras = list.map(function(record, index) {
+        if (!record || typeof record !== "object" || Array.isArray(record)) throw new Error("Invalid camera record")
+        if (record.id && typeof record.id !== "string" && !Number.isSafeInteger(record.id))
+          throw new Error("Invalid camera ID")
+        var camera = clean(record, "legacy-" + index)
+        if (ids[camera.id]) throw new Error("Duplicate camera ID")
+        ids[camera.id] = true
+        return camera
+      })
+      loadError = ""
     } catch (e) {
-      console.warn("omacam", "Ignoring unreadable", root.path, e)
+      loadError = "Camera file is invalid. Fix or restore it before editing cameras."
     }
     root.loaded = true
   }
 
-  function save() {
-    pendingSave = true
+  function enqueue(edits) {
+    pending = pending.concat(edits)
     Qt.callLater(flushSave)
   }
 
   readonly property string helper: decodeURIComponent(Qt.resolvedUrl("camera_store.py").toString().replace(/^file:\/\//, ""))
-  property bool pendingSave: false
   property string saveError: ""
 
   function flushSave() {
-    if (!pendingSave || writer.running) return
-    pendingSave = false
+    if (!pending.length || batch.length || writer.running) return
+    batch = pending
+    pending = []
     writer.running = true
   }
 
   Process {
     id: writer
     stdinEnabled: true
-    command: ["python3", "-I", root.helper, "save", root.configDir]
-    onStarted: write(JSON.stringify({ version: 1, cameras: root.cameras }) + "\n")
+    command: ["python3", "-I", root.helper, "edit", root.configDir]
+    onStarted: write(JSON.stringify(root.batch) + "\n")
     onExited: function(exitCode, exitStatus) {
-      root.saveError = exitCode === 0 && exitStatus === 0 ? "" : "Camera changes could not be saved to a private file."
-      if (root.saveError) console.warn("omacam", root.saveError)
-      else if (!root.pendingSave) Qt.callLater(root.refresh)
-      Qt.callLater(root.flushSave)
+      var ok = exitCode === 0 && exitStatus === 0
+      if (!ok) root.pending = []
+      root.batch = []
+      root.saveError = ok ? "" : "Camera changes could not be saved. Check the file and try again."
+      if (root.pending.length) Qt.callLater(root.flushSave)
+      else {
+        Qt.callLater(root.refresh)
+        root.saved(ok)
+      }
     }
   }
 
@@ -174,11 +212,14 @@ Item {
     onLoaded: {
       root.missing = false
       lockDown.running = true
-      if (!writer.running && !root.pendingSave && !root.saveError) root.parse(text())
+      if (!root.saving) root.parse(text())
     }
-    onLoadFailed: {
-      root.missing = true
-      if (!writer.running && !root.pendingSave && !root.saveError) root.cameras = []
+    onLoadFailed: function(error) {
+      root.missing = error === FileViewError.FileNotFound
+      if (!root.saving) {
+        root.loadError = root.missing ? "" : "Camera file could not be read. Restore access before editing cameras."
+        if (root.missing) root.cameras = []
+      }
       root.loaded = true
     }
   }

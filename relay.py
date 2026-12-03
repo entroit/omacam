@@ -28,6 +28,12 @@ routes = {}
 routes_cv = threading.Condition()
 
 
+class Route:
+    def __init__(self, url):
+        self.url = url
+        self.sessions = set()
+
+
 def read_routes():
     for line in sys.stdin:
         try:
@@ -36,15 +42,17 @@ def read_routes():
         except Exception:
             continue
         with routes_cv:
+            previous = routes.pop(rid, None)
             if msg.get("url"):
-                routes[rid] = str(msg["url"])
-            else:
-                routes.pop(rid, None)
+                routes[rid] = Route(str(msg["url"]))
+            sessions = tuple(previous.sessions) if previous else ()
             routes_cv.notify_all()
+        for session in sessions:
+            session.close()
     os._exit(0)
 
 
-def route(rid):
+def route(rid, session):
     # A player may connect a moment before its address arrives.
     deadline = time.monotonic() + 3
     with routes_cv:
@@ -53,7 +61,9 @@ def route(rid):
             if left <= 0:
                 return None
             routes_cv.wait(left)
-        return routes[rid]
+        registered = routes[rid]
+        registered.sessions.add(session)
+        return registered
 
 
 class TlsStream:
@@ -258,8 +268,14 @@ class Session:
         self.cseq = 0
         self.local = ""
         self.controls = {}
+        self.route = None
+        self.closed = threading.Event()
 
     def close(self):
+        self.closed.set()
+        if self.route is not None:
+            with routes_cv:
+                self.route.sessions.discard(self)
         for s in (self.client, self.upsock):
             if s:
                 try:
@@ -267,6 +283,22 @@ class Session:
                 except OSError:
                     pass
                 s.close()
+
+    def connect_upstream(self):
+        self.upsock = self.up.connect()
+        if self.closed.is_set():
+            self.upsock.close()
+            raise EOFError
+
+    def read_http(self):
+        upstream = self.upsock
+        buffered = isinstance(upstream, ssl.SSLSocket) and upstream.pending()
+        ready, _, _ = select.select([self.client, upstream], [], [], 0 if buffered else 20)
+        if self.client in ready or self.closed.is_set():
+            raise EOFError
+        if upstream not in ready and not buffered:
+            raise TimeoutError
+        return upstream.recv(65536)
 
     def reply(self, code, text, cseq=None):
         lines = ["RTSP/1.0 %d %s" % (code, text)]
@@ -306,10 +338,10 @@ class Session:
         m = re.match(r"^[a-z]+://[^/]+/([0-9a-f]{32})/([A-Za-z0-9_-]+)", url)
         if not m or not secrets.compare_digest(m.group(1), TOKEN):
             return False
-        target = route(m.group(2))
-        if not target:
+        self.route = route(m.group(2), self)
+        if not self.route or self.closed.is_set():
             return False
-        self.up = Upstream(target)
+        self.up = Upstream(self.route.url)
         self.local = "rtsp://127.0.0.1:%d/%s/%s" % (self.port, TOKEN, m.group(2))
         self.controls[self.local] = self.up.base
         return True
@@ -346,7 +378,14 @@ class Session:
                 if not self.open(url) or self.up.scheme not in ("rtsp", "rtsps"):
                     self.reply(404, "Not Found", cseq)
                     return
-                self.upsock = self.up.connect()
+                try:
+                    self.connect_upstream()
+                except ssl.SSLError:
+                    self.reply(502, "Upstream TLS Failed", cseq)
+                    return
+                except OSError:
+                    self.reply(504, "Camera Unavailable", cseq)
+                    return
                 threading.Thread(target=self.from_camera, daemon=True).start()
             target = "*" if url == "*" else self.controls.get(url)
             if target is None:
@@ -420,20 +459,32 @@ class Session:
             return
         auth = None
         for attempt in range(2):
-            self.upsock = self.up.connect()
+            try:
+                self.connect_upstream()
+            except ssl.SSLError:
+                self.client.sendall(b"HTTP/1.0 502 Upstream TLS Failed\r\nContent-Length: 0\r\n\r\n")
+                return
+            except OSError:
+                self.client.sendall(b"HTTP/1.0 504 Camera Unavailable\r\nContent-Length: 0\r\n\r\n")
+                return
+            self.client.settimeout(20)
+            self.upsock.settimeout(5)
             req = ["GET %s HTTP/1.1" % self.up.path, "Host: " + self.up.hostport,
                    "User-Agent: OmaCam", "Accept: */*", "Connection: close"]
             if auth:
                 req.append("Authorization: " + auth)
             self.upsock.sendall(pack(req))
-            reader = Reader(self.upsock)
+            buf = bytearray()
             got = None
             while got is None:
-                reader.fill()
-                end = reader.buf.find(b"\r\n\r\n")
+                chunk = self.read_http()
+                if not chunk:
+                    return
+                buf += chunk
+                end = buf.find(b"\r\n\r\n")
                 if end >= 0:
-                    got = bytes(reader.buf[:end]).decode("latin-1").split("\r\n")
-                elif len(reader.buf) > MAX_HEAD:
+                    got = bytes(buf[:end]).decode("latin-1").split("\r\n")
+                elif len(buf) > MAX_HEAD:
                     return
             code = int((got[0].split(" ") + ["0", "0"])[1] or 0)
             challenges = headers_all(got, "www-authenticate")
@@ -448,9 +499,9 @@ class Session:
                 self.client.sendall(b"HTTP/1.0 502 Upstream Redirect\r\nContent-Length: 0\r\n\r\n")
                 return
             head = without(got, "www-authenticate", "location", "content-location", "link", "refresh")
-            self.client.sendall(("\r\n".join(head) + "\r\n\r\n").encode("latin-1") + reader.buf[end + 4:])
+            self.client.sendall(("\r\n".join(head) + "\r\n\r\n").encode("latin-1") + buf[end + 4:])
             while True:
-                chunk = self.upsock.recv(65536)
+                chunk = self.read_http()
                 if not chunk:
                     return
                 self.client.sendall(chunk)

@@ -6,6 +6,7 @@ import qs.Commons
 import qs.Ui
 import "Brands.js" as Brands
 import "Config.js" as Config
+import "Shared.js" as Shared
 
 // OmaCam bar widget: camera icon with an online count, a dropdown with every
 // camera, an enlarged view, the add/edit form, the manage list, a fullscreen
@@ -28,7 +29,8 @@ Panel {
   property var pinned: []
   property string viewerMode: ""      // "" · single · wall
   property string viewerId: ""
-  property string viewerFrom: ""      // popup view to go back to, or "wall"
+  property string viewerFrom: ""      // popup view to go back to
+  property bool viewerBackToWall: false
   // Streams keep running a while after the dropdown closes (and start when the
   // pointer rests on the bar icon) so opening it again is instant.
   property bool warm: false
@@ -84,7 +86,13 @@ Panel {
   }
   readonly property bool anyOffline: cameraStore.enabledCameras.length > 0 && onlineCount < cameraStore.enabledCameras.length && Object.keys(reachable).length > 0
 
-  CameraStore { id: cameraStore; onCamerasChanged: reach.check() }
+  CameraStore {
+    id: cameraStore
+    onCamerasChanged: {
+      reach.check()
+      if (!saving) streamPool.revokeMissing(cameras)
+    }
+  }
   CamTheme { id: themePalette }
 
   // --- navigation ---------------------------------------------------------------
@@ -148,7 +156,10 @@ Panel {
 
   function openFullscreen(id) {
     snapshots.fetch([cameraStore.find(id)].filter(Boolean))
-    viewerFrom = viewerMode === "wall" ? "wall" : (opened ? view : "")
+    if (viewerMode !== "single") {
+      viewerBackToWall = viewerMode === "wall"
+      if (!viewerBackToWall) viewerFrom = opened ? view : ""
+    }
     viewerId = id
     viewerMode = "single"
     close()
@@ -156,7 +167,8 @@ Panel {
 
   function openWall() {
     snapshots.fetch(cameraStore.enabledCameras)
-    viewerFrom = opened ? view : ""
+    if (viewerMode === "") viewerFrom = opened ? view : ""
+    viewerBackToWall = false
     viewerMode = "wall"
     close()
   }
@@ -166,9 +178,9 @@ Panel {
   }
 
   function viewerBack() {
-    if (viewerMode === "single" && viewerFrom === "wall") {
+    if (viewerMode === "single" && viewerBackToWall) {
+      viewerBackToWall = false
       viewerMode = "wall"
-      viewerFrom = "grid"
       return
     }
     var target = viewerFrom
@@ -202,14 +214,11 @@ Panel {
     camera: root.soundOwner !== "" ? cameraStore.find(root.ownerCameraId()) : null
     muted: !!root.mutedCams[root.ownerCameraId()]
     parkSeconds: omaSettings.seconds(omaSettings.sound.closeAfterMutedSeconds, 20)
-    relay: streamPool.relay
+    pool: streamPool
   }
-  function claimSound(key) { soundOwner = key }
-  function releaseSound(key) {
-    if (soundOwner !== key) return
-    soundOwner = viewerMode === "single" ? "fullscreen"
-               : pinned.length > 0 ? "pip:" + pinned[pinned.length - 1] : ""
-  }
+  function claimSound(key) { Shared.claimSound(root, key) }
+  function releaseSound(key) { Shared.releaseSound(root, key) }
+  Component.onDestruction: Shared.releaseSound(root, "")
   function setMuted(id, value) {
     var m = {}
     for (var k in mutedCams) m[k] = mutedCams[k]
@@ -218,7 +227,8 @@ Panel {
     mutedCams = m
   }
   function toggleSound(id, key) {
-    if (soundOwner !== key) { soundOwner = key; setMuted(id, false) }
+    if (soundPlayer.soundOf(cameraStore.find(id)) !== "yes" && !(soundOwner === key && soundPlayer.canMute(id))) return
+    if (soundOwner !== key) { claimSound(key); setMuted(id, false) }
     else setMuted(id, !mutedCams[id])
   }
 
@@ -280,7 +290,14 @@ Panel {
       var id = root.ownerCameraId()
       if (id !== "") root.toggleSound(id, root.soundOwner)
     }
-    function soundState(): string { return JSON.stringify({ owner: root.soundOwner, camera: root.ownerCameraId(), muted: Object.keys(root.mutedCams), playing: soundPlayer.playing, parked: soundPlayer.parked, known: soundPlayer.known }) }
+    function soundState(): string {
+      var known = {}
+      for (var camera of cameraStore.enabledCameras) {
+        var state = soundPlayer.soundOf(camera)
+        if (state !== "unknown") known[camera.id] = state === "yes"
+      }
+      return JSON.stringify({ owner: root.soundOwner, camera: root.ownerCameraId(), muted: Object.keys(root.mutedCams), playing: soundPlayer.playing, parked: soundPlayer.parked, known: known })
+    }
   }
 
   // Camera by 1-based position or by name (case-insensitive).
@@ -361,8 +378,8 @@ Panel {
       var args = []
       for (var i = 0; i < cams.length; i++) {
         var c = cams[i]
-        var hp = c.brand === "custom" ? Brands.splitHost(c.url, /^https?:/i.test(c.url) ? 80 : 554) : Brands.splitHost(c.host, Brands.port(c))
-        args.push(c.id, hp.host, String(hp.port))
+        var hp = Brands.cameraEndpoint(c)
+        if (hp && hp.host) args.push(c.id, hp.host, String(hp.port))
       }
       // Host and port only ever travel as arguments of the inner shell (the
       // single-quoted script is fixed text), never inside a command string.
@@ -470,7 +487,7 @@ Panel {
             id: storageWarning
             width: parent.width
             visible: text !== ""
-            text: cameraStore.saveError
+            text: cameraStore.loadError || cameraStore.saveError
             color: root.pal.warn
             font.family: root.pal.font
             font.pixelSize: Style.font.body

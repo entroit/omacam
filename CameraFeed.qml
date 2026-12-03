@@ -72,6 +72,11 @@ Item {
   readonly property bool failed: status === "offline" || status === "auth" || status === "path" || status === "error"
   readonly property size resolution: primaryLive ? primary.resolution : fallbackLive ? fallback.resolution : Qt.size(0, 0)
   property string snapshot: ""
+  onCameraIdChanged: {
+    primaryFresh = false
+    fallbackFresh = false
+    snapshot = Shared.snapshotUrl(cameraId)
+  }
 
   function retry() { if (primary) primary.retry() }
   function videoFor(role) { return role === "primary" ? primaryVideo : fallbackVideo }
@@ -96,8 +101,12 @@ Item {
   onPrimaryKeyChanged: bindPrimary()
   onFallbackKeyChanged: bindFallback()
   onShowingChanged: { if (primary) primary.pick(); if (fallback) fallback.pick() }
-  // An edited camera (new address or password) restarts its stream.
-  onCameraChanged: if (primary && camera) primary.camera = camera
+  // The key bindings can still point at the previous camera here.
+  onCameraChanged: {
+    if (!camera) return
+    if (primary && primary.camera.id === camera.id) primary.camera = camera
+    if (fallback && fallback.camera.id === camera.id) fallback.camera = camera
+  }
   Component.onCompleted: { bindPrimary(); bindFallback() }
   Component.onDestruction: {
     if (!pool) return
@@ -127,7 +136,7 @@ Item {
 
   Image {
     anchors.fill: parent
-    visible: !root.live && source != ""
+    visible: !root.live && status === Image.Ready
     source: root.snapshot
     fillMode: root.fillMode === VideoOutput.PreserveAspectFit ? Image.PreserveAspectFit : Image.PreserveAspectCrop
     // A picture is enough while connecting; dim it only when the camera failed.

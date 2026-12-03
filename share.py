@@ -203,7 +203,7 @@ HOST_RE = re.compile(r"(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9](?:[A-Za-z0-9.-]{0,253}[A-
 CTRL_RE = re.compile("[\x00-\x1f\x7f-\x9f]")
 NAME_DROP_RE = re.compile("[\x00-\x08\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 NAME_SPACE_RE = re.compile("[ \t\n\r\f\v\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]+")
-URL_RE = re.compile(r"(rtsp|http)://([^/?#]*)(.*)", re.I | re.S)
+URL_RE = re.compile(r"(rtsps?|https?)://([^/?#]*)(.*)", re.I | re.S)
 CRED_PARAMS = frozenset(["user", "usr", "username", "login", "pwd", "pass", "passwd", "password", "token", "auth"])
 ISO_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 LOCAL_SUFFIXES = (".local", ".lan", ".home.arpa", ".internal")
@@ -263,7 +263,7 @@ def check_login(user, password):
 
 
 def split_url(url):
-    """(scheme, userinfo|None, hostport, rest) of an rtsp:// or http:// address."""
+    """Split a supported stream URL into scheme, userinfo, hostport, and rest."""
     if not 1 <= len(url) <= 2048 or re.search("[\x00-\x20\x7f-\U0010ffff\\\\]", url):
         bad()
     m = URL_RE.fullmatch(url)
@@ -355,7 +355,7 @@ def check_camera(rec, brands, logins):
         host = ""                       # a custom camera's host field is ignored
         url = text_field(rec, "url", 2048)
         scheme, userinfo, hostport, rest = split_url(url)
-        if userinfo is not None and user == "" and password == "":
+        if userinfo is not None:
             name_part, _, pass_part = userinfo.partition(":")
             try:
                 user, password = unquote(name_part, errors="strict"), unquote(pass_part, errors="strict")

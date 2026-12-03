@@ -26,7 +26,8 @@ Item {
       var have = Shared.snapshots[c.id]
       if (have && now - have.time < (maxAgeMs || 20000)) continue
       var req = Brands.snapshotRequest(c)
-      if (req) jobs.push({ id: c.id, url: req.url, plainUrl: req.plainUrl, user: req.user, password: req.password })
+      if (req) jobs.push({ id: c.id, url: req.url, plainUrl: req.plainUrl, user: req.user, password: req.password,
+                          allowInsecure: c.allowInsecureSnapshots === true })
     }
     if (jobs.length === 0) return
     _input = JSON.stringify(jobs) + "\n"
@@ -48,8 +49,9 @@ import base64, json, ssl, sys, threading, time, urllib.request, warnings
 
 jobs = json.loads(sys.stdin.readline())
 lock = threading.Lock()
-# Cameras use self-signed certificates, and older ones only speak TLS 1.0
-# with legacy ciphers. Still encrypted, which is what keeps logins private.
+verified = ssl.create_default_context()
+# Some older cameras need self-signed certificates and legacy TLS.
+# Only use this context when the user opted in for that camera.
 warnings.simplefilter("ignore", DeprecationWarning)
 insecure = ssl.create_default_context()
 insecure.check_hostname = False
@@ -77,9 +79,9 @@ def read_capped(r, deadline):
         data += chunk
     return None
 
-def get(url, user, password, encrypted):
+def get(url, user, password, encrypted, allow_insecure):
     deadline = time.monotonic() + 6
-    handlers = [urllib.request.HTTPSHandler(context=insecure), NoRedirect()]
+    handlers = [urllib.request.HTTPSHandler(context=insecure if allow_insecure else verified), NoRedirect()]
     if user:
         pw = urllib.request.HTTPPasswordMgrWithDefaultRealm()
         pw.add_password(None, url, user, password)
@@ -104,7 +106,7 @@ def run(job):
         if not url.startswith("https://" if encrypted else "http://"):
             continue
         try:
-            got = get(url, job["user"], job["password"], encrypted)
+            got = get(url, job["user"], job["password"], encrypted, job.get("allowInsecure") is True)
         except Exception:
             got = None
         if got:

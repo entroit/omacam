@@ -48,8 +48,7 @@ PanelWindow {
 
   function jump(n) {
     if (n < 1 || n > cams.length) return
-    ctx.viewerId = cams[n - 1].id
-    ctx.viewerMode = "single"
+    ctx.openFullscreen(cams[n - 1].id)
   }
 
   function step(d) {
@@ -87,7 +86,7 @@ PanelWindow {
         else if (a === "toggleStrip") root.stripHidden = !root.stripHidden
         else if (a === "pin") root.ctx.togglePin(root.ctx.viewerId)
         else if (a === "sound") root.ctx.toggleSound(root.ctx.viewerId, "fullscreen")
-        else if (a === "wall") root.ctx.viewerMode = "wall"
+        else if (a === "wall") root.ctx.openWall()
         else return
       }
       e.accepted = true
@@ -136,7 +135,8 @@ PanelWindow {
       SoundButton {
         solid: true
         pal: root.th
-        sound: root.ctx.sound.soundOf(root.ctx.viewerId)
+        sound: root.ctx.sound.soundOf(root.camera)
+        canMute: root.ctx.soundOwner === "fullscreen" && root.ctx.sound.canMute(root.ctx.viewerId)
         on: root.ctx.soundOn(root.ctx.viewerId, "fullscreen")
         key: root.key("fullscreen", "sound")
         onClicked: root.ctx.toggleSound(root.ctx.viewerId, "fullscreen")
