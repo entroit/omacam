@@ -1,12 +1,9 @@
 import QtQuick
 import Quickshell.Io
+import "Brands.js" as Brands
 
-// Keeps camera logins out of the shell's log. The video player logs every
-// address it opens, so instead of rtsp://user:password@camera/... players get
-// rtsp://127.0.0.1:<port>/<token>/<id> from relay.py, which connects to the
-// camera and logs in itself. Logins reach it through stdin, as for the other
-// helpers. Addresses without a login, and kinds the relay doesn't speak,
-// are played directly.
+// Qt logs the address it opens. Give it a loopback URL and send the camera
+// address to the relay over stdin, since any part of it can contain a login.
 Item {
   id: root
   visible: false
@@ -17,28 +14,23 @@ Item {
   // Couldn't start several times in a row (no python3?).
   readonly property bool broken: _fails >= 3
 
-  property var _ids: ({})      // stream key -> relay id
-  property var _sent: ({})     // relay id -> address the relay knows
+  property var _routes: ({})
   property int _serial: 0
   property int _fails: 0
 
-  function needed(url) {
-    var m = String(url).match(/^(rtsp|http):\/\/([^\/?#]*)/i)
-    return !!m && m[2].indexOf("@") !== -1
-  }
-
-  // Address to play for a stream: the camera's own when it carries no login,
-  // otherwise the relay's. "" while the relay starts.
   function address(key, url) {
-    if (!needed(url)) return url
-    if (!ready) return ""
-    var id = _ids[key]
-    if (!id) { _serial += 1; id = "s" + _serial; _ids[key] = id }
-    if (_sent[id] !== url) {
-      _sent[id] = url
+    var scheme = Brands.playbackScheme(url)
+    if (!scheme || !ready) return ""
+    var route = _routes[key]
+    if (!route || route.url !== url) {
+      _serial += 1
+      var id = "s" + _serial
       proc.write(JSON.stringify({ id: id, url: url }) + "\n")
+      if (route) proc.write(JSON.stringify({ id: route.id }) + "\n")
+      route = { id: id, url: url }
+      _routes[key] = route
     }
-    return url.replace(/^([a-z]+):\/\/.*$/i, "$1").toLowerCase() + "://127.0.0.1:" + port + "/" + token + "/" + id
+    return scheme + "://127.0.0.1:" + port + "/" + token + "/" + route.id
   }
 
   Process {
@@ -55,7 +47,7 @@ Item {
     onExited: {
       root.port = 0
       root.token = ""
-      root._sent = ({})
+      root._routes = ({})
       root._fails += 1
       restart.restart()
     }

@@ -92,8 +92,7 @@ Column {
     commit()
   }
 
-  // The same check an import goes through, a little more relaxed about the
-  // address of a custom URL (any scheme the player accepts).
+  // The form also accepts secure custom streams and pasted camera addresses.
   function checkDraft() {
     var layouts = Brands.variantCount(brand)
     return Brands.checkCamera({ name: name, brand: brand, host: host, url: url, user: user, password: password, variant: variant < layouts ? variant : 0, enabled: source ? source.enabled : true }, { form: true })

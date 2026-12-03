@@ -459,15 +459,28 @@ Panel {
         Item {
           id: content
           width: flick.width
-          implicitHeight: root.view === "camera" ? cameraLoader.implicitHeight
+          readonly property real viewY: storageWarning.visible ? storageWarning.implicitHeight + 10 : 0
+          implicitHeight: viewY + (root.view === "camera" ? cameraLoader.implicitHeight
                         : root.view === "form" ? formLoader.implicitHeight
                         : root.view === "manage" ? manageLoader.implicitHeight
                         : root.view === "share" ? shareLoader.implicitHeight
-                        : gridLoader.implicitHeight
+                        : gridLoader.implicitHeight)
+
+          Text {
+            id: storageWarning
+            width: parent.width
+            visible: text !== ""
+            text: cameraStore.saveError
+            color: root.pal.warn
+            font.family: root.pal.font
+            font.pixelSize: Style.font.body
+            wrapMode: Text.WordWrap
+          }
 
           // Kept alive behind the other views so its streams keep running.
           CameraGrid {
             id: gridLoader
+            y: content.viewY
             width: parent.width
             visible: root.view === "grid"
             ctx: root
@@ -475,6 +488,7 @@ Panel {
 
           Loader {
             id: cameraLoader
+            y: content.viewY
             width: parent.width
             active: root.view === "camera" && root.opened
             visible: active
@@ -483,6 +497,7 @@ Panel {
 
           Loader {
             id: formLoader
+            y: content.viewY
             width: parent.width
             active: root.view === "form"
             visible: active
@@ -491,6 +506,7 @@ Panel {
 
           Loader {
             id: manageLoader
+            y: content.viewY
             width: parent.width
             active: root.view === "manage" && root.opened
             visible: active
@@ -500,6 +516,7 @@ Panel {
           // Gone as soon as the view is left: nothing typed or decrypted in it survives.
           Loader {
             id: shareLoader
+            y: content.viewY
             width: parent.width
             active: root.view === "share" && root.opened
             visible: active
