@@ -7,9 +7,11 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 
 QS = shutil.which("qs")
@@ -38,6 +40,169 @@ class QuickshellRuntime(unittest.TestCase):
         )
         self.assertEqual(test.returncode, 0, test.stdout)
         return test.stdout
+
+    def stub_commons(self):
+        """The few theme values CameraFeed takes from the Omarchy shell."""
+        commons = self.scratch / "Commons"
+        commons.mkdir()
+        (commons / "Color.qml").write_text(
+            'pragma Singleton\nimport QtQuick\nQtObject {\n'
+            '  property color foreground: "white"\n  property color background: "black"\n  property color urgent: "red"\n}\n')
+        (commons / "Style.qml").write_text(
+            'pragma Singleton\nimport QtQuick\nQtObject { property QtObject font: QtObject { property string family: "monospace" } }\n')
+
+    def test_switching_cameras_keeps_each_stream_on_its_own_camera(self):
+        self.stub_commons()
+        output = self.run_shell("""
+import qs.Commons
+ShellRoot {
+  Cam.StreamPool { id: pool }
+  Item {
+    id: records
+    property var a: ({id: "A", brand: "custom", url: "rtsp://127.0.0.1:1/a"})
+    property var b: ({id: "B", brand: "custom", url: "rtsp://127.0.0.1:1/b"})
+    property var odd: ({id: "B|x", brand: "custom", url: "rtsp://127.0.0.1:1/x"})
+    property var hidden: ({id: "C", brand: "custom", url: "rtsp://127.0.0.1:1/c", enabled: false})
+    Cam.CameraFeed { pool: pool; camera: records.a; quality: "sub"; shown: false }
+    Cam.CameraFeed { pool: pool; camera: records.b; quality: "sub"; shown: false }
+    Cam.CameraFeed { pool: pool; camera: records.odd; quality: "sub"; shown: false }
+    Cam.CameraFeed { id: enlarged; pool: pool; camera: records.a; quality: "main" }
+  }
+  function check(step) {
+    for (var key in pool.streams) {
+      var camera = pool.streams[key].camera
+      console.log(step, decodeURIComponent(key.split("|")[0]) === (camera ? camera.id : "") ? "matched" : "CROSSED", key)
+    }
+    console.log(step, "enlarged shows", enlarged.primary ? enlarged.primary.key : "nothing")
+  }
+  Timer {
+    running: true
+    interval: 200
+    onTriggered: {
+      for (var key of ["A|main", "A|sub", "B|sub"]) pool.streams[key].status = "live"
+      enlarged.primaryFresh = true
+      console.log("full stream live:", enlarged.primaryLive)
+      enlarged.camera = records.b
+      check("switch")
+      console.log("meanwhile shows", enlarged.fallback ? enlarged.fallback.key : "nothing")
+      enlarged.camera = records.hidden
+      check("hidden")
+      enlarged.camera = records.a
+      check("back")
+      // An ID that contains the separator and starts like another one.
+      enlarged.camera = records.odd
+      pool.streams["B%7Cx|main"].status = "live"
+      pool.streams["B%7Cx|sub"].status = "live"
+      enlarged.primaryFresh = true
+      console.log("odd stream live:", enlarged.primaryLive)
+      enlarged.camera = records.b
+      check("odd")
+      Qt.quit()
+    }
+  }
+}
+""")
+        self.assertIn("full stream live: true", output)
+        self.assertIn("switch matched A|sub", output)
+        self.assertIn("switch enlarged shows B|main", output)
+        self.assertIn("meanwhile shows B|sub", output)
+        self.assertIn("hidden enlarged shows nothing", output)
+        self.assertIn("back enlarged shows A|main", output)
+        self.assertIn("odd stream live: true", output)
+        self.assertIn("odd matched B%7Cx|sub", output)
+        self.assertNotIn("CROSSED", output)
+
+    def test_edited_camera_drops_the_picture_of_its_old_address(self):
+        output = self.run_shell("""
+import "ROOT/Shared.js" as Shared
+ShellRoot {
+  Timer {
+    running: true
+    interval: 100
+    onTriggered: {
+      var old = {id: "A", brand: "reolink", host: "192.0.2.1", url: "", variant: 0}
+      Shared.keepSnapshotData("A", Shared.snapshotSource(old), "data:old")
+      console.log("renamed:", Shared.snapshotUrl(Object.assign({}, old, {name: "New"})))
+      console.log("moved: [" + Shared.snapshotUrl(Object.assign({}, old, {host: "192.0.2.2"})) + "]")
+      Qt.quit()
+    }
+  }
+}
+""".replace("ROOT", ROOT.as_uri()))
+        self.assertIn("renamed: data:old", output)
+        self.assertIn("moved: []", output)
+
+    def test_snapshot_answers_reach_the_camera_that_was_asked(self):
+        # Stands in for the download helper: answers with each job's address, last first.
+        helper = self.scratch / "bin/python3"
+        helper.parent.mkdir()
+        helper.write_text(f"#!{sys.executable}\nimport json\n"
+                          "for job in reversed(json.loads(input())): print(job['id'], 'data:' + job['url'].split('/')[2])\n")
+        helper.chmod(0o700)
+        with mock.patch.dict(os.environ, PATH=f"{helper.parent}:{os.environ['PATH']}"):
+            output = self.run_shell("""
+import "ROOT/Shared.js" as Shared
+ShellRoot {
+  id: root
+  property var cams: [1, 2].map(function(n) { return {id: "cam " + n, brand: "hikvision", host: "192.0.2." + n, url: "", variant: 0} })
+  Cam.SnapshotFetcher { id: fetcher }
+  Timer { running: true; interval: 100; onTriggered: fetcher.fetch(root.cams) }
+  Timer {
+    running: true; repeat: true; interval: 150
+    onTriggered: {
+      var got = root.cams.map(function(c) { return Shared.snapshotUrl(c) })
+      if (got.indexOf("") >= 0) return
+      console.log("pictures:", got.join(" "))
+      Qt.quit()
+    }
+  }
+}
+""".replace("ROOT", ROOT.as_uri()))
+        self.assertIn("pictures: data:192.0.2.1 data:192.0.2.2", output)
+
+    def test_probe_ignores_digits_in_addresses(self):
+        output = self.run_shell("""
+ShellRoot {
+  Cam.RtspRelay { id: relay }
+  Cam.Probe { id: probe; relay: relay }
+  Timer {
+    running: true
+    interval: 100
+    onTriggered: {
+      var at = "[rtsp @ 0x7f4010401504] method DESCRIBE failed: "
+      var url = "\\nrtsp://127.0.0.1:40123/504401/s401: "
+      console.log("missing:", probe.classify(1, "", at + "404 Not Found" + url + "Server returned 404 Not Found").kind)
+      console.log("login:", probe.classify(1, "", at + "401 Unauthorized" + url + "Server returned 401 Unauthorized").kind)
+      console.log("away:", probe.classify(1, "", at + "504 Camera Unavailable" + url + "Server returned 5XX").kind)
+      Qt.quit()
+    }
+  }
+}
+""")
+        self.assertIn("missing: path", output)
+        self.assertIn("login: auth", output)
+        self.assertIn("away: offline", output)
+
+    def test_parked_sound_can_be_unmuted(self):
+        output = self.run_shell("""
+ShellRoot {
+  Cam.StreamPool { id: pool }
+  Cam.SoundPlayer { id: sound; pool: pool; muted: true; camera: ({id: "A", brand: "custom", url: "rtsp://127.0.0.1:1/a"}) }
+  Timer {
+    running: true
+    interval: 100
+    onTriggered: {
+      sound.parked = true
+      console.log("parked:", sound.soundOf(sound.camera), sound.canMute("A"), sound.canMute("B"))
+      sound.muted = false
+      console.log("unmuted, parked:", sound.parked)
+      Qt.quit()
+    }
+  }
+}
+""")
+        self.assertIn("parked: unknown true false", output)
+        self.assertIn("unmuted, parked: false", output)
 
     def test_two_camera_stores_preserve_both_adds(self):
         output = self.run_shell("""

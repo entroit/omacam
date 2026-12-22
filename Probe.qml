@@ -71,7 +71,8 @@ Item {
   Component.onDestruction: cancel()
 
   function classify(exitCode, stdout, stderr) {
-    var err = String(stderr || "")
+    // Addresses in the text have digits of their own (port, token, pointers).
+    var err = String(stderr || "").replace(/\b[a-z]+:\/\/\S+/gi, "").replace(/\b0x[0-9a-f]+/gi, "")
     if (exitCode === 0) {
       try {
         var data = JSON.parse(stdout)

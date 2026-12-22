@@ -15,21 +15,29 @@ Item {
   property var _queued: null
   property int _queuedAge: 0
   property string _input: ""
+  // Job number -> the camera and address it asks, for the answers.
+  property var _asked: ({})
+  property int _serial: 0
 
   // Fetch for these camera records, skipping ones with a recent picture.
   function fetch(cams, maxAgeMs) {
     if (proc.running) { _queued = cams; _queuedAge = maxAgeMs || 0; return }
     var jobs = []
+    var asked = {}
     var now = Date.now()
     for (var i = 0; i < cams.length; i++) {
       var c = cams[i]
-      var have = Shared.snapshots[c.id]
+      var have = Shared.snapshotFor(c)
       if (have && now - have.time < (maxAgeMs || 20000)) continue
       var req = Brands.snapshotRequest(c)
-      if (req) jobs.push({ id: c.id, url: req.url, plainUrl: req.plainUrl, user: req.user, password: req.password,
-                          allowInsecure: c.allowInsecureSnapshots === true })
+      if (!req) continue
+      _serial += 1
+      asked[_serial] = { id: c.id, source: Shared.snapshotSource(c) }
+      jobs.push({ id: String(_serial), url: req.url, plainUrl: req.plainUrl, user: req.user, password: req.password,
+                  allowInsecure: c.allowInsecureSnapshots === true })
     }
     if (jobs.length === 0) return
+    _asked = asked
     _input = JSON.stringify(jobs) + "\n"
     proc.running = true
   }
@@ -124,7 +132,8 @@ for t in threads: t.join()
     stdout: SplitParser {
       onRead: function(line) {
         var cut = String(line).indexOf(" ")
-        if (cut > 0) Shared.keepSnapshotData(line.slice(0, cut), line.slice(cut + 1))
+        var from = cut > 0 ? root._asked[line.slice(0, cut)] : null
+        if (from) Shared.keepSnapshotData(from.id, from.source, line.slice(cut + 1))
       }
     }
     onExited: if (root._queued) { var q = root._queued; root._queued = null; root.fetch(q, root._queuedAge) }
