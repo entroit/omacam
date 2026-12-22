@@ -91,6 +91,8 @@ Panel {
     onCamerasChanged: {
       reach.check()
       if (!saving) streamPool.revokeMissing(cameras)
+      // Hidden and deleted cameras don't stay pinned (or keep the sound).
+      root.pinned.forEach(function(id) { var c = find(id); if (!c || c.enabled === false) root.unpin(id) })
     }
   }
   CamTheme { id: themePalette }

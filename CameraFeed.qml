@@ -75,7 +75,6 @@ Item {
   onCameraIdChanged: {
     primaryFresh = false
     fallbackFresh = false
-    snapshot = Shared.snapshotUrl(cameraId)
   }
 
   function retry() { if (primary) primary.retry() }
@@ -85,14 +84,19 @@ Item {
   property string _primaryKey: ""
   property string _fallbackKey: ""
 
+  // When the camera changes, the key bindings catch up one at a time, so a key
+  // can briefly name the previous camera. Acting on it would point that
+  // camera's shared stream at this one; the settled key follows right after.
+  function settled(key) { return key === "" || (!!camera && pool.isKeyOf(key, camera.id || "draft")) }
+
   function bindPrimary() {
-    if (_primaryKey === primaryKey) return
+    if (_primaryKey === primaryKey || !settled(primaryKey)) return
     if (_primaryKey !== "") pool.detach(_primaryKey, root, "primary")
     _primaryKey = primaryKey
     primary = _primaryKey !== "" ? pool.attach(_primaryKey, root, "primary", camera) : null
   }
   function bindFallback() {
-    if (_fallbackKey === fallbackKey) return
+    if (_fallbackKey === fallbackKey || !settled(fallbackKey)) return
     if (_fallbackKey !== "") pool.detach(_fallbackKey, root, "fallback")
     _fallbackKey = fallbackKey
     fallback = _fallbackKey !== "" ? pool.attach(_fallbackKey, root, "fallback", camera) : null
@@ -103,6 +107,7 @@ Item {
   onShowingChanged: { if (primary) primary.pick(); if (fallback) fallback.pick() }
   // The key bindings can still point at the previous camera here.
   onCameraChanged: {
+    snapshot = Shared.snapshotUrl(camera)
     if (!camera) return
     if (primary && primary.camera.id === camera.id) primary.camera = camera
     if (fallback && fallback.camera.id === camera.id) fallback.camera = camera
@@ -121,7 +126,7 @@ Item {
     running: root.showing && !root.live
     triggeredOnStart: true
     onTriggered: {
-      var u = Shared.snapshotUrl(root.cameraId)
+      var u = Shared.snapshotUrl(root.camera)
       if (u !== root.snapshot) root.snapshot = u
     }
   }

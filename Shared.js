@@ -5,7 +5,8 @@
 
 // Latest still picture per camera (a JPEG fetched from the camera, as a data
 // URL), shown while a new view connects so it doesn't open black. Only kept
-// in memory, one per camera, replaced on the next fetch.
+// in memory, one per camera, replaced on the next fetch. `source` says which
+// address it came from: an edited camera keeps its id but not its picture.
 var snapshots = ({})
 
 // Cameras whose low-res stream doesn't work; their tiles use the main stream.
@@ -37,11 +38,20 @@ function releaseSound(panel, key) {
   if (next) next.panel.soundOwner = next.key
 }
 
-function snapshotUrl(id) {
-  var s = id ? snapshots[id] : null
+function snapshotSource(camera) {
+  return JSON.stringify([camera.brand, camera.host, camera.url, camera.variant])
+}
+
+function snapshotFor(camera) {
+  var s = camera && camera.id ? snapshots[camera.id] : null
+  return s && s.source === snapshotSource(camera) ? s : null
+}
+
+function snapshotUrl(camera) {
+  var s = snapshotFor(camera)
   return s ? s.url : ""
 }
 
-function keepSnapshotData(id, dataUrl) {
-  if (id && dataUrl) snapshots[id] = { url: dataUrl, time: Date.now() }
+function keepSnapshotData(id, source, dataUrl) {
+  if (id && dataUrl) snapshots[id] = { url: dataUrl, source: source, time: Date.now() }
 }

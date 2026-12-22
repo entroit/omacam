@@ -1,4 +1,5 @@
 import QtQuick
+import "Brands.js" as Brands
 import "Shared.js" as Shared
 
 // Every camera connection, shared by all views. A view asks for a camera's
@@ -35,11 +36,13 @@ Item {
     return quality === "sub" && Shared.subBroken[cameraId] ? "main" : quality
   }
 
-  // "<camera id>|<sub|main>", plus "|<tag>" for a view's own connection.
+  // "<encoded camera id>|<sub|main>", plus "|<tag>" for a view's own connection.
   function keyFor(cameraId, quality, tag) {
     if (!cameraId) return ""
-    return cameraId + "|" + qualityFor(cameraId, quality) + (tag ? "|" + tag : "")
+    return Brands.enc(cameraId) + "|" + qualityFor(cameraId, quality) + (tag ? "|" + tag : "")
   }
+
+  function isKeyOf(key, cameraId) { return key.split("|")[0] === Brands.enc(cameraId) }
 
   function nextTag() { serial += 1; return "own" + serial }
 

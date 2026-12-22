@@ -48,7 +48,7 @@ Item {
   }
 
   function canMute(id) {
-    return cameraId === id && playing
+    return cameraId === id && (playing || parked)   // parked: unmuting reconnects
   }
 
   function refreshSoundCheck() {
