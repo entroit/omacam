@@ -2,9 +2,11 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import threading
+import time
 import unittest
 
 
@@ -41,6 +43,70 @@ class FixtureCamera(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+class Handshake(unittest.TestCase):
+    def setUp(self):
+        self.camera = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(self.camera.close)
+        self.relay = subprocess.Popen([sys.executable, "-I", RELAY], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(self.relay.stdout.close)
+        self.addCleanup(self.relay.stdin.close)
+        self.addCleanup(self.relay.wait)
+        self.addCleanup(self.relay.terminate)
+        _, port, self.token = self.relay.stdout.readline().split()
+        self.address = ("127.0.0.1", int(port))
+        url = f"http://127.0.0.1:{self.camera.getsockname()[1]}/"
+        self.relay.stdin.write(json.dumps({"id": "live", "url": url}) + "\n")
+        self.relay.stdin.flush()
+
+    def connect(self):
+        player = socket.create_connection(self.address, timeout=8)
+        self.addCleanup(player.close)
+        return player
+
+    def play(self):
+        """A running stream: (player's end, camera's end)."""
+        player = self.connect()
+        player.sendall(f"GET /{self.token}/live HTTP/1.1\r\n\r\n".encode())
+        self.camera.settimeout(5)
+        upstream, _ = self.camera.accept()
+        self.addCleanup(upstream.close)
+        upstream.recv(4096)
+        upstream.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+        self.assertIn(b"200 OK", player.recv(4096))
+        return player, upstream
+
+    def threads(self):
+        return len(list(Path(f"/proc/{self.relay.pid}/task").iterdir()))
+
+    def test_idle_connections_neither_pile_up_nor_block_streams(self):
+        player, upstream = self.play()
+        idle = [self.connect() for _ in range(200)]
+        second, _ = self.play()
+        self.assertLess(self.threads(), 50)
+        self.assertEqual(idle[0].recv(1), b"")      # dropped to make room
+        upstream.sendall(b"picture")
+        self.assertEqual(player.recv(4096), b"picture")
+
+    def test_slow_header_is_cut_off_but_a_quiet_stream_is_not(self):
+        player, upstream = self.play()
+        slow = self.connect()
+        slow.settimeout(0.5)
+        started = time.monotonic()
+        closed = False
+        while not closed and time.monotonic() - started < 9:
+            try:
+                slow.sendall(b"G")
+                closed = slow.recv(1) == b""
+            except TimeoutError:
+                pass
+            except OSError:
+                closed = True
+        self.assertTrue(closed)
+        self.assertGreater(time.monotonic() - started, 4)
+        upstream.sendall(b"picture")
+        self.assertEqual(player.recv(4096), b"picture")
 
 
 class HttpRelay(unittest.TestCase):

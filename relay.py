@@ -11,7 +11,9 @@
 # stdout: "ready <port> <token>" once listening.
 #
 # Only 127.0.0.1 can connect, every address needs the random token of this
-# run, and only addresses handed over on stdin are ever contacted.
+# run, and only addresses handed over on stdin are ever contacted. A connection
+# has HANDSHAKE_SECONDS to show the token, and only MAX_HANDSHAKES may be waiting
+# at once: one more drops the oldest, never a running stream.
 #
 # RTSP is relayed over TCP: a player asking for UDP gets "461 Unsupported
 # transport" and asks again for TCP. HTTP (MJPEG cameras) is one request.
@@ -23,9 +25,29 @@ from urllib.parse import quote, urljoin, urlsplit, unquote
 TOKEN = secrets.token_hex(16)
 MAX_HEAD = 64 * 1024
 MAX_BODY = 1024 * 1024
+HANDSHAKE_SECONDS = 5
+MAX_HANDSHAKES = 32
 
 routes = {}
 routes_cv = threading.Condition()
+
+handshakes = {}                     # sessions that haven't shown the token, oldest first
+handshakes_lock = threading.Lock()
+
+
+def begin_handshake(session):
+    with handshakes_lock:
+        oldest = next(iter(handshakes)) if len(handshakes) >= MAX_HANDSHAKES else None
+        handshakes.pop(oldest, None)
+        handshakes[session] = True
+    if oldest:
+        oldest.close()
+
+
+def end_handshake(session):
+    """False when the session was dropped to make room."""
+    with handshakes_lock:
+        return handshakes.pop(session, False)
 
 
 class Route:
@@ -188,11 +210,17 @@ class Upstream:
 class Reader:
     """Reads RTSP/HTTP messages and RTSP interleaved ($) frames."""
 
-    def __init__(self, sock):
+    def __init__(self, sock, deadline=None):
         self.sock = sock
         self.buf = bytearray()
+        self.deadline = deadline    # for everything read until it is cleared
 
     def fill(self):
+        if self.deadline is not None:
+            left = self.deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            self.sock.settimeout(left)
         chunk = self.sock.recv(65536)
         if not chunk:
             raise EOFError
@@ -337,6 +365,8 @@ class Session:
         """Check the token, find the camera; returns the request path's route."""
         m = re.match(r"^[a-z]+://[^/]+/([0-9a-f]{32})/([A-Za-z0-9_-]+)", url)
         if not m or not secrets.compare_digest(m.group(1), TOKEN):
+            return False
+        if not end_handshake(self):
             return False
         self.route = route(m.group(2), self)
         if not self.route or self.closed.is_set():
@@ -508,10 +538,12 @@ class Session:
 
     def run(self):
         try:
-            reader = Reader(self.client)
+            reader = Reader(self.client, time.monotonic() + HANDSHAKE_SECONDS)
             got = reader.message()
             if got is None:
                 return
+            reader.deadline = None
+            self.client.settimeout(None)
             lines, body = got
             if lines[0].endswith("RTSP/1.0"):
                 self.rtsp(reader, (lines, body))
@@ -520,6 +552,7 @@ class Session:
         except (OSError, EOFError, ValueError):
             pass
         finally:
+            end_handshake(self)
             self.close()
 
 
@@ -533,7 +566,9 @@ def main():
     while True:
         client, _ = srv.accept()
         client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        threading.Thread(target=Session(client, port).run, daemon=True).start()
+        session = Session(client, port)
+        begin_handshake(session)
+        threading.Thread(target=session.run, daemon=True).start()
 
 
 main()
